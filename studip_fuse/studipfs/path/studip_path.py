@@ -353,7 +353,12 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
 
     def escape(self, val):
         # TODO make customizable?
-        return escape_file_name(val, Charset.Ascii, EscapeMode.Similar)
+        # strip, as dropping non-ASCII characters can leave whitespace at the ends (e.g. "‼️Upload here ‼️"),
+        # which path formatting strips in some places but not in others
+        escaped = escape_file_name(val, Charset.Ascii, EscapeMode.Similar).strip()
+        if not escaped and val is not None and str(val).strip():
+            return "_"  # e.g. a folder named only with an emoji; an empty name stays empty (top folder of a course)
+        return escaped
 
     def escape_path(self, folders):
         return join_path(*map(self.escape, folders)) if folders else ""
