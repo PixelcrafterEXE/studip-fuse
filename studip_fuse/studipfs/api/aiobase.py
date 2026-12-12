@@ -37,25 +37,26 @@ class BaseHTTPClient(HTTPClient):
             return download
 
     @staticmethod
-    def parse_login_form(html):
+    def parse_forms(html):
+        """Return (action, fields) for every form in the page, fields being the names and values of its inputs."""
         soup = BeautifulSoup(html, 'lxml')
+        forms = []
         for form in soup.find_all('form'):
-            if 'action' in form.attrs:
-                return form.attrs['action']
-        raise PermissionError("Could not find login form", soup)
+            fields = {}
+            for input_elem in form.find_all('input'):
+                name = input_elem.attrs.get('name')
+                if not name or input_elem.attrs.get('type') in ('checkbox', 'radio', 'submit'):
+                    continue
+                fields[name] = input_elem.attrs.get('value', '')
+            forms.append((form.attrs.get('action', ''), fields))
+        return forms
 
     @staticmethod
-    def parse_saml_form(html):
+    def parse_error_message(html):
         soup = BeautifulSoup(html, 'lxml')
-        saml_fields = {'RelayState', 'SAMLResponse'}
-        form_data = {}
-        form_url = None
-        p = soup.find('p')
-        if 'class' in p.attrs and 'form-error' in p.attrs['class']:
-            raise PermissionError("Error in Request: '%s'" % p.text, soup)
-        for input_elem in soup.find_all('input'):
-            if 'name' in input_elem.attrs and 'value' in input_elem.attrs and input_elem.attrs['name'] in saml_fields:
-                form_data[input_elem.attrs['name']] = input_elem.attrs['value']
-                form_url = input_elem.find_parent("form").attrs['action']
-
-        return form_url, form_data
+        for elem in soup.select('.form-error, .form-element--error, .output--error, .login-card__error, .error, '
+                                '[role=alert]'):
+            text = " ".join(elem.get_text(" ").split())
+            if text:
+                return text
+        return None

@@ -8,7 +8,7 @@ import warnings
 from asyncio import CancelledError, Future
 from datetime import datetime
 from stat import S_ISREG
-from typing import Callable, Union
+from typing import Awaitable, Callable, Optional, Union
 
 import aiofiles
 import aiofiles.os
@@ -55,6 +55,9 @@ class AuthenticatedClientRequest(ClientRequest):
 class AiohttpClient(BaseHTTPClient):
     http_session = attr.ib()  # type: Union[aiohttp.ClientSession, Callable[[], aiohttp.ClientSession]]
     exit_stack = attr.ib(init=False, default=attr.Factory(AsyncExitStack))  # type: AsyncExitStack
+    relogin = attr.ib(init=False, default=None)  # type: Optional[Callable[[], Awaitable[None]]]
+    auth_generation = attr.ib(init=False, default=0)  # type: int
+    auth_lock = attr.ib(init=False, default=attr.Factory(asyncio.Lock))  # type: asyncio.Lock
 
     @property
     def loop(self):
@@ -70,8 +73,32 @@ class AiohttpClient(BaseHTTPClient):
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.exit_stack.aclose()
 
+    async def reauthenticate(self, generation) -> bool:
+        """Log in again after a request with the given auth generation got a 401. Returns whether to retry."""
+        if not self.relogin:
+            return False
+        async with self.auth_lock:
+            if self.auth_generation == generation:  # nobody else logged in again in the meantime
+                log.info("Stud.IP session expired, logging in again")
+                await self.relogin()
+                self.auth_generation += 1
+        return True
+
+    @asynccontextmanager
+    async def request(self, method, url, **kwargs):
+        """Like http_session.request(), but logs in again once if the session expired."""
+        generation = self.auth_generation
+        resp = await self.http_session.request(method, url, **kwargs)
+        if resp.status == 401 and await self.reauthenticate(generation):
+            resp.release()
+            resp = await self.http_session.request(method, url, **kwargs)
+        try:
+            yield resp
+        finally:
+            resp.release()
+
     async def get_json(self, url):
-        async with self.http_session.get(url) as resp:
+        async with self.request("GET", url) as resp:
             resp.raise_for_status()
             return freeze(await resp.json(content_type=None))  # JSON:API uses application/vnd.api+json
 
@@ -90,27 +117,45 @@ class AiohttpClient(BaseHTTPClient):
         self.http_session._default_auth = OAuth1Client(**kwargs)
 
     async def shib_auth(self, start_url, username, password):
+        async def login():
+            await self.shib_login(URL(start_url), username, password)
+
+        await login()
+        self.relogin = login  # the Stud.IP session cookie expires, so keep the means to renew it
+
+    async def shib_login(self, start_url: URL, username, password):
+        """Log in via a Shibboleth IdP, using either SAML or OIDC (e.g. Stud.IP's sso=shib or sso=oidc)."""
         async with self.http_session.get(start_url) as resp:
             resp.raise_for_status()
-            post_url = self.parse_login_form(await resp.text())
-            post_url = URL(resp.url).join(URL(post_url))
+            url, html = resp.url, await resp.text()
 
-        async with self.http_session.post(
-                post_url,
-                data={
-                    "j_username": username,
-                    "j_password": password,
-                    "uApprove.consent-revocation": "",
-                    "_eventId_proceed": "",
-                    "donotcache": "",
-                    "_shib_idp_revokeConsent": "false"
-                }) as resp:
-            resp.raise_for_status()
-            form_url, form_data = self.parse_saml_form(await resp.text())
-            form_url = URL(resp.url).join(URL(form_url))
+        sent_credentials = False
+        for _ in range(10):
+            forms = self.parse_forms(html)
+            login_form = next(((a, f) for a, f in forms if "j_password" in f), None)
+            saml_form = next(((a, f) for a, f in forms if "SAMLResponse" in f), None)
+            if login_form:
+                if sent_credentials:
+                    raise PermissionError("Shibboleth login failed: %s" % (
+                        self.parse_error_message(html) or "the login form was shown again"))
+                action, data = login_form
+                data.update(j_username=username, j_password=password, _eventId_proceed="")
+                sent_credentials = True
+            elif saml_form:
+                action, data = saml_form
+            elif url.host == start_url.host:
+                return  # redirected back to Stud.IP, which set its session cookie
+            else:
+                raise PermissionError(
+                    "Unexpected page during Shibboleth login at %s: %s. If the identity provider asks for a "
+                    "confirmation (e.g. to release your data to Stud.IP), log in once in the browser at %s and accept it."
+                    % (url.with_query(None), self.parse_error_message(html) or "no login form found", start_url))
 
-        async with self.http_session.post(form_url, data=form_data) as resp:
-            resp.raise_for_status()
+            async with self.http_session.post(url.join(URL(action)), data=data) as resp:
+                resp.raise_for_status()
+                url, html = resp.url, await resp.text()
+
+        raise PermissionError("Shibboleth login did not finish after 10 steps, last page was %s" % url.with_query(None))
 
 
 class DownloadState(enum.Enum):
@@ -223,7 +268,7 @@ class AiohttpDownload(Download):
             await aiofile.truncate(self.total_length)
             await aiofile.seek(0, os.SEEK_SET)
 
-            resp = await stack.enter_async_context(self.http_session.get(self.url))
+            resp = await stack.enter_async_context(self.http_client.request("GET", self.url))
             resp.raise_for_status()
 
             # After stack.pop_all(), the former exit stack will be contained in the self.future/run_in_background() 'closure'
@@ -252,7 +297,7 @@ class AiohttpDownload(Download):
             return False
 
     async def validate_headers(self):
-        async with self.http_session.head(self.url) as r:
+        async with self.http_client.request("HEAD", self.url) as r:
             if r.status == 405:
                 warnings.warn("Server doesn't allow HEAD requests for Download URLs.")
                 return
