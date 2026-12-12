@@ -8,7 +8,6 @@ from typing import List, Mapping, Tuple
 import attr
 from aiohttp import ClientResponseError
 from aiohttp.web_exceptions import HTTPClientError, HTTPForbidden, HTTPUnauthorized
-from async_generator import async_generator, yield_
 from more_itertools import one
 from pyrsistent import freeze, pvector as FrozenList
 from yarl import URL
@@ -38,7 +37,6 @@ ENDPOINT_REGEXES = ["^" + re.sub(":[^/]+", ".*", e) for e in REQUIRED_API_ENDPOI
 log = logging.getLogger(__name__)
 
 
-@async_generator
 async def studip_iter_(get_next, start, max_total=None):
     endpoint = start
     last_seen = None
@@ -54,7 +52,7 @@ async def studip_iter_(get_next, start, max_total=None):
         if isinstance(coll, Mapping):
             coll = coll.values()
         for value in coll:
-            await yield_(value)
+            yield value
 
         try:
             endpoint = json["pagination"]["links"]["next"]
@@ -67,10 +65,9 @@ def studip_iter(get_next, start, max_total=None) -> AsyncGenerator[FrozenDict, N
     return studip_iter_(get_next, start, max_total)
 
 
-@async_generator
 async def asyncified_iter_(it):
     for val in it:
-        await yield_(val)
+        yield val
 
 
 def asyncified_iter(it) -> AsyncGenerator:  # fix type information for PyCharm
@@ -213,7 +210,6 @@ class StudIPSession(object):
     def get_semesters(self) -> AsyncGenerator[FrozenDict, None]:
         return asyncified_iter(sorted(self.studip_semester.values(), key=lambda s: s["begin"]))
 
-    @async_generator
     async def get_courses_(self, semester):
         user = await self.get_user()
 
@@ -236,7 +232,7 @@ class StudIPSession(object):
             course_ev["class_id"] = class_data["id"]
             course_ev["class"] = class_data["name"]
 
-            await yield_(course_ev.persistent())
+            yield course_ev.persistent()
 
     def get_courses(self, semester) -> AsyncGenerator[FrozenDict, None]:  # fix type information for PyCharm
         # noinspection PyTypeChecker
@@ -281,7 +277,7 @@ class StudIPSession(object):
             if "user_id" in val:
                 return self.extract_id(val["user_id"])
         elif isinstance(val, str):
-            m = re.fullmatch("(.*/)?(?P<id>[a-z0-9]{31,32})(\?.*)?", val.lower())
+            m = re.fullmatch(r"(.*/)?(?P<id>[a-z0-9]{31,32})(\?.*)?", val.lower())
             if m:
                 # print(len(m.group("id")), val, m.group("id"))
                 return m.group("id")

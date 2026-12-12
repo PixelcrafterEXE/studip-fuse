@@ -5,7 +5,7 @@ import os
 import sys
 import threading
 
-import pkg_resources
+from importlib.resources import files
 import yaml
 
 
@@ -45,10 +45,10 @@ def configure_logging(dirs):
     logging_path = os.path.join(dirs.user_config_dir, "studip-logging-config.yaml")
     if os.path.isfile(logging_path):
         with open(logging_path, "rb") as f:
-            logging_config = yaml.load(f)
+            logging_config = yaml.safe_load(f)
     else:
         # will only work if studip_fuse.launcher has an __init__.py file
-        logging_config = yaml.safe_load(pkg_resources.resource_string("studip_fuse.launcher", "logging.yaml"))
+        logging_config = yaml.safe_load(files("studip_fuse.launcher").joinpath("logging.yaml").read_text())
 
     if "handlers" in logging_config:
         handlers = logging_config["handlers"]

@@ -5,7 +5,7 @@ from collections import defaultdict
 from typing import Dict, List, Optional, Set
 
 import attr
-from cached_property import cached_property
+from functools import cached_property
 from more_itertools import one, unique_everseen
 from pyrsistent import freeze
 

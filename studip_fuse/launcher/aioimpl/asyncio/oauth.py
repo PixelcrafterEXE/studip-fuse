@@ -198,8 +198,8 @@ async def obtain_access_token(studip_session: StudIPSession, oauth1_client: OAut
     app["http_session"] = http_session
     app["studip_session"] = studip_session
     app["oauth1_client"] = oauth1_client
-    app["finished_client_future"] = asyncio.get_event_loop().create_future()
-    app["check_running_future"] = asyncio.get_event_loop().create_future()
+    app["finished_client_future"] = asyncio.get_running_loop().create_future()
+    app["check_running_future"] = asyncio.get_running_loop().create_future()
 
     runner = AppRunner(app)
     try:
@@ -221,7 +221,7 @@ async def obtain_access_token(studip_session: StudIPSession, oauth1_client: OAut
             import webbrowser
             open_browser = webbrowser.open
         if callable(open_browser):
-            await asyncio.get_event_loop().run_in_executor(None, lambda: open_browser(start_addr)),
+            await asyncio.get_running_loop().run_in_executor(None, lambda: open_browser(start_addr))
         return await app["finished_client_future"]
     finally:
         await runner.cleanup()

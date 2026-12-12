@@ -4,8 +4,7 @@ from string import Formatter
 from typing import Any, Callable, Dict, Iterable, List, NewType, Optional, Set, Tuple, Union
 
 import attr
-from cached_property import cached_property
-import pep487
+from functools import cached_property
 from pyrsistent import freeze
 from tabulate import tabulate
 
@@ -212,7 +211,7 @@ class FormatTokenGenerator(object):
     doc = attr.ib(default=None)  # type: str
 
 
-class FormatTokenGeneratorVirtualPath(VirtualPath, pep487.ABC):  # for __init_subclass__ pre 3.6
+class FormatTokenGeneratorVirtualPath(VirtualPath, ABC):
     def __init_subclass__(cls, **kwargs):
         setattr(cls, "format_token_generators", {ftg.key: ftg for ftg in cls.get_format_token_generators()})
 

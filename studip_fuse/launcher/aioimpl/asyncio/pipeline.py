@@ -1,7 +1,6 @@
 import asyncio
 from asyncio import Queue
 
-from async_generator import async_generator, yield_
 
 from studip_fuse.studipfs.api.aiointerface import Pipeline
 
@@ -16,7 +15,6 @@ class AsyncioPipeline(Pipeline):
     def put(self, item):
         self.queues[0].put_nowait(item)
 
-    @async_generator
     async def drain(self):
         self.queues[0].put_nowait(self.done_obj)
         await asyncio.gather(*self.tasks)
@@ -28,7 +26,7 @@ class AsyncioPipeline(Pipeline):
                 if item is self.done_obj:
                     break
                 else:
-                    await yield_(item)
+                    yield item
             finally:
                 queue.task_done()
 

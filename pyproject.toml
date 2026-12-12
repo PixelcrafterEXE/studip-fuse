@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "studip-fuse"
+dynamic = ["version"]
+description = "Python FUSE drive for courses and files available through the Stud.IP University Access Portal"
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+authors = [{ name = "Niko Fink", email = "studip-fuse@niko.fink.bayern" }]
+requires-python = ">=3.9"
+dependencies = [
+    "refuse>=0.0.3",
+    "appdirs",
+    "pyyaml",
+    "oauthlib",
+    "aiohttp>=3.8",
+    "aiofiles",
+    "attrs",
+    "more_itertools",
+    "pyrsistent",
+    "tabulate",
+    "beautifulsoup4",
+    "lxml",
+    "yarl",
+]
+classifiers = [
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Framework :: AsyncIO",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Filesystems",
+]
+
+[project.urls]
+Homepage = "https://github.com/N-Coder/studip-fuse"
+
+[project.scripts]
+studip-fuse = "studip_fuse.launcher.main:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "studip_fuse.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["studip_fuse*"]
+
+[tool.setuptools.package-data]
+studip_fuse = ["launcher/logging.yaml"]

@@ -1,20 +1,12 @@
-from concurrent.futures import CancelledError
+from asyncio import CancelledError
 
-from async_lru import alru_cache
+from studip_fuse.launcher.aioimpl.asyncio.alru import alru_cache, peek_cache
 
 from studip_fuse.avfs.real_path import RealPath
 
-cache = alru_cache(cache_exceptions=False)
+cache = alru_cache
 
 __all__ = ["CachingRealPath"]
-
-
-def peek_cache(cached_func, *fn_args, **fn_kwargs):
-    from functools import _make_key
-    if getattr(cached_func, "__self__", None):
-        fn_args = (cached_func.__self__,) + fn_args
-    key = _make_key(fn_args, fn_kwargs, False)
-    return cached_func._cache.get(key)
 
 
 class CachingRealPath(RealPath.with_middleware(cache, cache), RealPath):
