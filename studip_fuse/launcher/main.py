@@ -56,11 +56,7 @@ def login_oauth_args(args):
         import asyncio
         from studip_fuse.launcher.aioimpl.asyncio.oauth import obtain_access_token_sessionless
         coro = obtain_access_token_sessionless(oauth_client, studip_url=args.studip_url, open_browser=start_oauth_login_browser)
-        loop = asyncio.get_event_loop()
-        try:
-            oauth_client = loop.run_until_complete(coro)
-        finally:
-            loop.close()
+        oauth_client = asyncio.run(coro)
 
     if not args.oauth_no_store:
         with open(args.oauth_session_token, "wt") as f:
@@ -95,6 +91,10 @@ def main(argv=None):
         fuse_ops = FUSEView(log_args=args, loop_setup_fn=aioimpl_asyncio.setup_loop(args=args))
 
         if args.login_method == "oauth":
+            from studip_fuse.studipfs.api.jsonapi_session import is_jsonapi_url
+            if args.api == "jsonapi" or is_jsonapi_url(args.studip_url):
+                log.error("The Stud.IP JSON:API doesn't support OAuth1, use --login-method token, basic or shib")
+                return
             login_oauth_args(args)
         else:
             if args.pwfile == "-":

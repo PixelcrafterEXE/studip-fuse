@@ -15,13 +15,12 @@ import aiofiles.os
 import aiohttp
 import attr
 from aiohttp import ClientRequest, hdrs, helpers
-from async_exit_stack import AsyncExitStack
-from async_generator import async_generator, asynccontextmanager, yield_
-from async_lru import alru_cache
+from contextlib import AsyncExitStack, asynccontextmanager
 from oauthlib.oauth1 import Client as OAuth1Client
 from pyrsistent import freeze
 from yarl import URL
 
+from studip_fuse.launcher.aioimpl.asyncio.alru import alru_cache
 from studip_fuse.studipfs.api.aiobase import BaseHTTPClient
 from studip_fuse.studipfs.api.aiointerface import Download
 
@@ -32,7 +31,7 @@ async_utime = aiofiles.os.wrap(os.utime)
 
 
 class AuthenticatedClientRequest(ClientRequest):
-    def update_auth(self, auth):
+    def update_auth(self, auth, trust_env=False):
         if auth is None:
             auth = self.auth
         if auth is None:
@@ -65,7 +64,7 @@ class AiohttpClient(BaseHTTPClient):
         if callable(self.http_session):
             self.http_session = self.http_session()
         self.http_session = await self.exit_stack.enter_async_context(self.http_session)
-        self.get_json = alru_cache(self.get_json, loop=self.loop, cache_exceptions=False)
+        self.get_json = alru_cache(self.get_json)
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
@@ -74,7 +73,7 @@ class AiohttpClient(BaseHTTPClient):
     async def get_json(self, url):
         async with self.http_session.get(url) as resp:
             resp.raise_for_status()
-            return freeze(await resp.json())
+            return freeze(await resp.json(content_type=None))  # JSON:API uses application/vnd.api+json
 
     async def retrieve_missing(self, uid, url, overwrite_created, expected_size):
         download = AiohttpDownload(uid, url, self.uid_to_path(uid), expected_size, overwrite_created, self)
@@ -83,6 +82,9 @@ class AiohttpClient(BaseHTTPClient):
 
     async def basic_auth(self, username, password):
         self.http_session._default_auth = aiohttp.BasicAuth(username, password)
+
+    async def token_auth(self, token):
+        self.http_session.headers[hdrs.AUTHORIZATION] = "Bearer %s" % token
 
     async def oauth1_auth(self, **kwargs):
         self.http_session._default_auth = OAuth1Client(**kwargs)
@@ -177,12 +179,11 @@ class AiohttpDownload(Download):
         assert not self.is_loading
 
     @asynccontextmanager
-    @async_generator
     async def state_manager(self):
         assert not self.is_loading and not self.is_completed
         self.state = DownloadState.VALIDATING
         try:
-            await yield_()
+            yield
         finally:
             if self.state != DownloadState.DONE:
                 self.state = DownloadState.FAILED
@@ -222,14 +223,12 @@ class AiohttpDownload(Download):
             await aiofile.truncate(self.total_length)
             await aiofile.seek(0, os.SEEK_SET)
 
-            resp = await stack.enter_async_context(self.http_session.get(self.url, chunked=True))
+            resp = await stack.enter_async_context(self.http_session.get(self.url))
             resp.raise_for_status()
 
-            self.future = asyncio.ensure_future(
-                self.run_in_background(stack.pop_all(), aiofile, resp),
-                # After stack.pop_all(), the former exit stack will be contained in the self.future/run_in_background() 'closure'
-                # and reliably cleaned up by self.aclose() right after the background Task completed.
-                loop=self.loop)
+            # After stack.pop_all(), the former exit stack will be contained in the self.future/run_in_background() 'closure'
+            # and reliably cleaned up by self.aclose() right after the background Task completed.
+            self.future = asyncio.ensure_future(self.run_in_background(stack.pop_all(), aiofile, resp))
 
     async def await_readable(self, offset=0, length=-1):
         await self.aclose()  # TODO would be sufficient to only wait for requested range

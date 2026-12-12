@@ -22,13 +22,18 @@ def parse_args(dirs, argv=None, prog=None):
                              default="{semester-lexical}/{course-class}/{course}/{course-type}/{short-path}/{file-name}")
     studip_opts.add_argument("--cache-dir", "--cache", help="path to cache directory",
                              default=dirs.user_cache_dir)
-    studip_opts.add_argument("--studip-url", "--studip", help="Stud.IP API URL", type=URL,
-                             default="https://studip.uni-passau.de/studip/api.php/")
+    studip_opts.add_argument("--studip-url", "--studip", help="Stud.IP API URL, either the legacy REST API "
+                                                              "(.../api.php/) or the JSON:API (.../jsonapi.php/v1/)",
+                             type=URL, default="https://studip.uni-passau.de/studip/api.php/")
+    studip_opts.add_argument("--api", help="Stud.IP API to use; 'auto' uses the JSON:API if the URL points to it "
+                                           "or if the instance no longer provides the legacy REST API (Stud.IP 6+)",
+                             choices=["auto", "legacy", "jsonapi"], default="auto")
 
     auth_opts = opts_parser.add_argument_group("Authentication Options")
     auth_opts.add_argument("--login-method", help="method for logging in to Stud.IP session",
-                           choices=['shib', 'oauth', 'basic'], default="oauth")
-    auth_opts.add_argument("--pwfile", help="path to password file or '-' to read from stdin (for 'basic' and 'shib' auth)",
+                           choices=['shib', 'oauth', 'basic', 'token'], default="oauth")
+    auth_opts.add_argument("--pwfile", help="path to password file or '-' to read from stdin (for 'basic' and 'shib' auth; "
+                                            "for 'token' auth the personal access token created in your Stud.IP profile)",
                            default=os.path.join(dirs.user_config_dir, ".studip-pw"))
     auth_opts.add_argument("--shib-url", "--sso", help="Stud.IP SSO URL", type=URL,
                            default="https://studip.uni-passau.de/studip/index.php?again=yes&sso=shib")
@@ -100,48 +105,20 @@ def StoreNameValuePair(option_parser):
 
 
 def get_version(details=True, path=False):
-    import pkg_resources
-    import subprocess
     import inspect
-    import json
 
-    pkg_data = pkg_resources.require("studip_fuse")[0]
-
-    if not details:
-        return "{} {}".format(pkg_data.project_name.title(), prog_version).strip()
-
-    install_git_rev = "unknown"
+    version = prog_version
     try:
-        meta = json.loads(pkg_data.get_metadata('meta.json'))
-        install_git_rev = meta.get("install-git-revision", install_git_rev)
-    except FileNotFoundError as e:
-        log.debug("Could not get git revision at install time", exc_info=e)
+        from importlib.metadata import PackageNotFoundError, version as dist_version
+        installed = dist_version("studip-fuse")
+        if installed != prog_version:
+            version = "{} (installed as {})".format(prog_version, installed)
+    except PackageNotFoundError:
+        pass
 
-    dirname = os.path.dirname(inspect.getfile(inspect.currentframe()))
-    try:
-        git_rev = subprocess.check_output(
-            ["git", "describe", "--always"],
-            cwd=dirname, stderr=subprocess.STDOUT
-        ).decode('ascii').strip()
-    except (OSError, subprocess.SubprocessError) as e:
-        log.debug("Could not get git revision in install directory %s for package %s", dirname, pkg_data, exc_info=e)
-        if isinstance(e, subprocess.CalledProcessError):
-            log.debug("stdout: %s\nstderr: %s", e.stdout, e.stderr)
-        git_rev = "release"
-
-    install_notes = []
-    if prog_version != pkg_data.version:
-        install_notes.append("as version {}".format(pkg_data.version))
-    if git_rev != install_git_rev and install_git_rev != "unknown":
-        install_notes.append("from revision {}".format(install_git_rev))
-    if path:
-        install_notes.append("at location {}".format(dirname))
-    if install_notes:
-        install_notes = "(installed {})".format(", ".join(install_notes))
-    else:
-        install_notes = ""
-
-    return "{} {} {} {}".format(pkg_data.project_name.title(), prog_version, git_rev, install_notes).strip()
+    if details and path:
+        version += " (at location {})".format(os.path.dirname(inspect.getfile(inspect.currentframe())))
+    return "Studip-Fuse {}".format(version)
 
 
 def get_environment():

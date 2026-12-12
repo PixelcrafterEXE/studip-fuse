@@ -8,10 +8,12 @@ from concurrent.futures import CancelledError
 from contextlib import ExitStack, contextmanager
 
 import aiohttp
-from async_exit_stack import AsyncExitStack
+from yarl import URL
+from contextlib import AsyncExitStack
 
 from studip_fuse.launcher.cmd_util import get_environment
 from studip_fuse.studipfs.api.aiointerface import HTTPClient
+from studip_fuse.studipfs.api.jsonapi_session import JsonApiStudIPSession, is_jsonapi_url, jsonapi_url_for
 from studip_fuse.studipfs.api.session import StudIPSession
 from studip_fuse.studipfs.fuse_ops import LoopSetupResult
 
@@ -87,15 +89,38 @@ def loop_context(args):
             log.debug("Draining loop")
             # loop.stop will already have been called, otherwise run_forever wouldn't have terminated
             await asyncio.sleep(1)
-            try:
-                await loop.shutdown_asyncgens()
-            except AttributeError:
-                pass  # shutdown_asyncgens was added in 3.6
+            await loop.shutdown_asyncgens()
             log.debug("Loop drained")
 
         loop.run_until_complete(drain_loop_async(loop))
         loop.close()
         log.info("Event loop closed")
+
+
+async def detect_api(args, http_client) -> str:
+    if args.api != "auto":
+        return args.api
+    if is_jsonapi_url(args.studip_url):
+        return "jsonapi"
+    # the legacy REST API answers 401 for unauthenticated requests, Stud.IP 6+ no longer has it (404)
+    async with http_client.http_session.get(URL(args.studip_url).join(URL("discovery")), auth=None) as resp:
+        if resp.status == 404:
+            log.info("%s doesn't provide the legacy REST API, using the JSON:API instead", args.studip_url)
+            return "jsonapi"
+    return "legacy"
+
+
+async def create_session(args, http_client) -> StudIPSession:
+    api = await detect_api(args, http_client)
+    if api == "legacy":
+        if args.login_method == "token":
+            raise ValueError("Login method 'token' requires the Stud.IP JSON:API, use --api jsonapi")
+        return StudIPSession(studip_base=args.studip_url, http=http_client)
+
+    if args.login_method == "oauth":
+        raise ValueError("The Stud.IP JSON:API doesn't support OAuth1, use --login-method token, basic or shib")
+    url = args.studip_url if is_jsonapi_url(args.studip_url) else jsonapi_url_for(args.studip_url)
+    return JsonApiStudIPSession(studip_base=url, http=http_client)
 
 
 @contextmanager
@@ -113,12 +138,11 @@ def session_context(args, loop, future: concurrent.futures.Future, *, ioimpl=Non
         client_session = aiohttp.ClientSession(
             headers={"User-Agent": get_environment()},
             request_class=ioimpl.AuthenticatedClientRequest,
-            loop=loop
         )  # will be aentered/aexited by http_client
         http_client = await stack.enter_async_context(
             ioimpl.HTTPClient(http_session=client_session, storage_dir=args.cache_dir)
         )  # type: HTTPClient
-        session = StudIPSession(studip_base=args.studip_url, http=http_client)
+        session = await create_session(args, http_client)
         check_cancelled(future)
 
         log.info("Logging in via %s...", args.login_method)
@@ -126,6 +150,8 @@ def session_context(args, loop, future: concurrent.futures.Future, *, ioimpl=Non
             await http_client.shib_auth(start_url=args.shib_url, username=args.user, password=args.get_password())
         elif args.login_method == "oauth":
             await http_client.oauth1_auth(**args.get_oauth_args())
+        elif args.login_method == "token":
+            await http_client.token_auth(token=args.get_password())
         else:  # if args.login_method == "basic":
             await http_client.basic_auth(username=args.user, password=args.get_password())
         await session.check_login(username=args.user)
@@ -139,7 +165,7 @@ def session_context(args, loop, future: concurrent.futures.Future, *, ioimpl=Non
 
     try:
         log.info("Opening StudIP session...")
-        task = asyncio.ensure_future(enter(), loop=loop)
+        task = loop.create_task(enter())
         future.add_done_callback(lambda f: task.cancel() if f.cancelled() else None)
         check_cancelled(future)
         yield loop.run_until_complete(task)

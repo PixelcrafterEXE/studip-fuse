@@ -9,8 +9,7 @@ from stat import S_IFDIR, S_IFREG, S_IRGRP, S_IROTH, S_IRUSR
 from typing import Optional, Tuple, Type
 
 import attr
-from async_generator import async_generator, yield_
-from cached_property import cached_property
+from functools import cached_property
 from refuse.high import FuseOSError
 
 from studip_fuse.avfs.path_util import join_path, path_name
@@ -36,7 +35,8 @@ File = DataField.File
 
 
 class Abbrev:
-    SEMESTER_RE = re.compile(r'^(So?Se?|Wi?Se?) (\d{2})(.(\d{2}))?')
+    # matches e.g. "WS 18/19", "SoSe 2024" and "WiSe 2024/25"
+    SEMESTER_RE = re.compile(r'^(So?Se?|Wi?Se?) (?:20)?(\d{2})(.(?:20)?(\d{2}))?')
     WORD_SEPARATOR_RE = re.compile(r'[-. _/()]+')
     NUMBER_RE = re.compile(r'^([0-9]+)|([IVXLCDM]+)$')
 
@@ -84,7 +84,6 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
 
     # FS-API  ##########################################################################################################
 
-    @async_generator
     async def list_contents(self):
         assert self.is_folder, "list_contents called on non-folder %s" % self
 
@@ -93,7 +92,7 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
 
         if wants <= has and not self.segment_needs_expand_loop:
             # we already know all we want to know
-            await yield_(self._mk_sub_path())
+            yield self._mk_sub_path()
         else:
             needs = [field for field in DataField if has < field <= wants]
             pipeline = self.pipeline_type()
@@ -110,7 +109,7 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
             async for data in pipeline.drain():
                 if not isinstance(data, VirtualPath):
                     data = self._mk_sub_path(new_known_data=data)
-                await yield_(data)
+                yield data
 
     async def __list_semesters(self, item, out_queue):
         async for semester in self.session.get_semesters():
@@ -135,11 +134,16 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
             out_queue.put_nowait({**item, File: fileid})
 
     async def __inflate_file_ids(self, item, out_queue):
-        if File in item and isinstance(item[File], str):
-            file = await self.session.get_file_details(item[File])
+        # the legacy API lists folder contents as ids that need to be resolved, the JSON:API returns full resources
+        if File in item:
+            file = item[File]
+            if isinstance(file, str):
+                file = await self.session.get_file_details(file)
             out_queue.put_nowait({**item, File: file})
-        elif Folder in item and isinstance(item[Folder], str):
-            subfolder, subsubfolders, subfiles = await self.session.get_folder_details(item[Folder])
+        elif Folder in item:
+            subfolder = item[Folder]
+            if isinstance(subfolder, str):
+                subfolder, subsubfolders, subfiles = await self.session.get_folder_details(subfolder)
             if not subfolder.get("is_visible", False) or not subfolder.get("is_readable", False):
                 warnings.warn("Ignoring non-readable folder with id %s: %s" % (item[Folder], subfolder))
             else:
