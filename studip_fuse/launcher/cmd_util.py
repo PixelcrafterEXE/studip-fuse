@@ -35,6 +35,8 @@ def parse_args(dirs, argv=None, prog=None):
     auth_opts.add_argument("--pwfile", help="path to password file or '-' to read from stdin (for 'basic' and 'shib' auth; "
                                             "for 'token' auth the personal access token created in your Stud.IP profile)",
                            default=os.path.join(dirs.user_config_dir, ".studip-pw"))
+    auth_opts.add_argument("--pwcmd", help="command that prints the password (or token) instead of reading --pwfile, "
+                                           "e.g. 'secret-tool lookup service studip-fuse user mueller123'")
     auth_opts.add_argument("--shib-url", "--sso", help="Stud.IP SSO URL", type=URL,
                            default="https://studip.uni-passau.de/studip/index.php?again=yes&sso=shib")
     oauth_client_key_default = "[internal key for given Stud.IP instance]"

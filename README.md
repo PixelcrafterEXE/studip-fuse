@@ -29,7 +29,16 @@ The JSON:API supports these login methods:
 - `--login-method token`: a personal access token, if your instance allows creating them in your profile settings.
   Store the token in the file given by `--pwfile` or enter it with `--pwfile -`.
 - `--login-method basic`: your Stud.IP username and password (only for accounts using the built-in Stud.IP login).
-- `--login-method shib`: Shibboleth single sign-on, see below.
+- `--login-method shib`: single sign-on via a Shibboleth identity provider, using either SAML (`sso=shib`) or
+  OpenID Connect (`sso=oidc`). Point `--shib-url` at the SSO link of your Stud.IP login page,
+  e.g. `https://e-learning.tuhh.de/index.php?again=yes&sso=oidc`. The Stud.IP session is renewed automatically when it expires.
+
+Instead of storing the password in a file, `--pwcmd` can fetch it from your keyring:
+
+```bash
+secret-tool store --label="Stud.IP" service studip-fuse user mueller123   # asks for the password once
+studip-fuse mueller123 ~/Stud.IP --pwcmd "secret-tool lookup service studip-fuse user mueller123" ...
+```
 
 ```bash
 studip-fuse mueller123 ~/Stud.IP --studip-url https://studip.example.org/studip/jsonapi.php/v1/ --login-method token --pwfile=- --foreground

@@ -102,10 +102,12 @@ async def detect_api(args, http_client) -> str:
         return args.api
     if is_jsonapi_url(args.studip_url):
         return "jsonapi"
-    # the legacy REST API answers 401 for unauthenticated requests, Stud.IP 6+ no longer has it (404)
+    # the legacy REST API answers 401 for unauthenticated requests; Stud.IP 6+ no longer has it (404)
+    # and Stud.IP 5 instances may have it disabled (e.g. 503)
     async with http_client.http_session.get(URL(args.studip_url).join(URL("discovery")), auth=None) as resp:
-        if resp.status == 404:
-            log.info("%s doesn't provide the legacy REST API, using the JSON:API instead", args.studip_url)
+        if resp.status not in (200, 401, 403):
+            log.info("%s doesn't provide the legacy REST API (HTTP %s), using the JSON:API instead",
+                     args.studip_url, resp.status)
             return "jsonapi"
     return "legacy"
 
