@@ -139,7 +139,9 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
             try:
                 return await coro_fn(self._course)
             except Exception as e:  # extras must never break listing the course
-                log.warning("Could not load %s of course %s: %s", coro_fn.__name__, self._course["title"], e)
+                # 403/404: the tool (e.g. the wiki) is not activated in this course
+                level = logging.DEBUG if getattr(e, "status", None) in (403, 404) else logging.WARNING
+                log.log(level, "Could not load %s of course %s: %s", coro_fn.__name__, self._course["title"], e)
                 return []
 
         news, wiki, tabs = await asyncio.gather(
