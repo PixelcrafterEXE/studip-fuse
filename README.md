@@ -16,7 +16,7 @@ All connections to the university servers transporting the login data are made v
 # Installation on Arch Linux
 
 ```bash
-paru -S studip-fuse   # or any other AUR helper
+pamac build studip-fuse   # needs AUR support enabled in pamac; or use any other AUR helper
 ```
 
 ## Stud.IP 6 and newer (JSON:API)
