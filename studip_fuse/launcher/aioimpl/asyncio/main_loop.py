@@ -161,7 +161,7 @@ def session_context(args, loop, future: concurrent.futures.Future, *, ioimpl=Non
         log.info("Logged in as %s on %s", args.user, await session.get_instance_name())
 
         root_vp = vpathimpl(parent=None, path_segments=[], known_data={}, next_path_segments=args.format.split("/"),
-                            session=session, pipeline_type=ioimpl.Pipeline)
+                            session=session, pipeline_type=ioimpl.Pipeline, extras=args.extras)
         root_rp = rpathimpl(parent=None, generating_vps={root_vp})
         return root_rp
 

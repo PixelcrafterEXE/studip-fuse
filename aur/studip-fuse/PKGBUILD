@@ -16,6 +16,7 @@ depends=(
   'python-attrs'
   'python-beautifulsoup4'
   'python-lxml'
+  'python-markdownify'
   'python-more-itertools'
   'python-oauthlib'
   'python-pyrsistent'

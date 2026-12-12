@@ -5,8 +5,8 @@ import re
 import warnings
 from datetime import datetime
 from enum import IntEnum
-from stat import S_IFDIR, S_IFREG, S_IRGRP, S_IROTH, S_IRUSR
-from typing import Optional, Tuple, Type
+from stat import S_IFDIR, S_IFREG, S_IRGRP, S_IROTH, S_IRUSR, S_IXGRP, S_IXOTH, S_IXUSR
+from typing import FrozenSet, Optional, Tuple, Type
 
 import attr
 from functools import cached_property
@@ -67,6 +67,8 @@ class Abbrev:
 class StudIPPath(FormatTokenGeneratorVirtualPath):
     session = attr.ib()  # type: StudIPSession
     pipeline_type = attr.ib()  # type: Type[Pipeline]
+    # generated entries in each course folder: "announcements", "wiki" and/or "links" (to the course's other tabs)
+    extras = attr.ib(default=frozenset(), converter=frozenset)  # type: FrozenSet[str]
 
     def validate(self):
         inv_keys = set(self.known_data.keys()).difference(DataField)
@@ -110,6 +112,96 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
                 if not isinstance(data, VirtualPath):
                     data = self._mk_sub_path(new_known_data=data)
                 yield data
+
+        if self.is_course_folder:
+            for item in await self.course_extras():
+                yield item
+
+    @cached_property
+    def is_course_folder(self) -> bool:
+        """Whether this is the folder named after the course, which gets the generated extras."""
+        return bool(self.extras) and self.is_folder and self._course is not None and self._folder is None \
+               and bool(self.path_segments) and "{course}" in self.path_segments[-1]
+
+    async def course_extras(self):
+        import asyncio
+        from studip_fuse.studipfs.path.generated import GeneratedFile, GeneratedFolder, unique_names
+
+        session = self.session
+        if not hasattr(session, "get_course_news"):
+            return []  # only the JSON:API session provides these
+        cache_dir = session.http.storage_dir
+        course_path = self.partial_path
+
+        async def fetch(enabled, coro_fn):
+            if not enabled:
+                return []
+            try:
+                return await coro_fn(self._course)
+            except Exception as e:  # extras must never break listing the course
+                log.warning("Could not load %s of course %s: %s", coro_fn.__name__, self._course["title"], e)
+                return []
+
+        news, wiki, tabs = await asyncio.gather(
+            fetch("announcements" in self.extras, session.get_course_news),
+            fetch("wiki" in self.extras, session.get_course_wiki_pages),
+            fetch("links" in self.extras, session.get_course_tabs))
+
+        def folder(name, files):
+            folder_path = join_path(course_path, name)
+            items = [GeneratedFile(join_path(folder_path, file_name), content, mtime, cache_dir)
+                     for file_name, (content, mtime) in files]
+
+            async def load(_path, items=items):
+                return items
+
+            return GeneratedFolder(folder_path, load, max((i.mtime or 0 for i in items), default=None) or None)
+
+        extras = []
+        if news:
+            extras.append(folder("announcements", unique_names((
+                (self.escape("%s %s" % (datetime.fromtimestamp(n["date"]).strftime("%Y-%m-%d") if n["date"] else "",
+                                        n["title"])), (self.announcement_markdown(n), n["chdate"] or n["date"]))
+                for n in news), ".md")))
+        if wiki:
+            extras.append(folder("wiki", unique_names((
+                (self.escape(p["name"]), (self.wiki_markdown(p), p["chdate"])) for p in wiki), ".md")))
+        tab_mtime = int(self.mod_times[0].timestamp()) if self.mod_times[0] else None
+        for file_name, (title, url) in unique_names(
+                ((self.escape(title), (title, url)) for title, url in tabs if not self.is_tab_in_mount(url)), ".html"):
+            extras.append(GeneratedFile(join_path(course_path, file_name), self.link_html(title, url),
+                                        tab_mtime, cache_dir, url=str(url)))
+        return extras
+
+    def is_tab_in_mount(self, url) -> bool:
+        """Whether the tab is the files or wiki tab, whose contents are already part of the mount."""
+        path = url.path
+        return "/course/files" in path or ("/wiki" in path and "wiki" in self.extras)
+
+    def announcement_markdown(self, news) -> bytes:
+        date = datetime.fromtimestamp(news["date"]).strftime("%d.%m.%Y %H:%M") if news["date"] else ""
+        byline = ", ".join(filter(None, [news["author"], date]))
+        parts = ["# %s" % news["title"], "*%s*" % byline if byline else "", news["content"]]
+        return ("\n\n".join(filter(None, parts)) + "\n").encode()
+
+    def wiki_markdown(self, page) -> bytes:
+        changed = datetime.fromtimestamp(page["chdate"]).strftime("%d.%m.%Y %H:%M") if page["chdate"] else None
+        footer = " ".join(filter(None, [
+            "Version %s," % page["version"] if page["version"] else None,
+            "last changed",
+            "by %s" % page["author"] if page["author"] else None,
+            "on %s" % changed if changed else None]))
+        if footer == "last changed":
+            footer = None
+        parts = ["# %s" % page["name"], page["content"], "---\n*%s*" % footer if footer else ""]
+        return ("\n\n".join(filter(None, parts)) + "\n").encode()
+
+    def link_html(self, title, url) -> bytes:
+        from html import escape
+        url, title = escape(str(url)), escape("%s - %s" % (title, self._course["title"]))
+        return ('<!DOCTYPE html>\n<html><head><meta charset="utf-8">\n'
+                '<meta http-equiv="refresh" content="0; url=%s">\n<title>%s</title></head>\n'
+                '<body><a href="%s">%s</a></body></html>\n' % (url, title, url, title)).encode()
 
     async def __list_semesters(self, item, out_queue):
         async for semester in self.session.get_semesters():
@@ -162,6 +254,8 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
                  st_mode=S_IFDIR if self.is_folder else S_IFREG)
         if self.is_folder or (self._file.get("is_downloadable", True) and self._file.get("is_readable", True)):
             d["st_mode"] |= S_IRUSR | S_IRGRP | S_IROTH
+        if self.is_folder:
+            d["st_mode"] |= S_IXUSR | S_IXGRP | S_IXOTH
         if hasattr(os, "getuid"):
             d["st_uid"] = os.getuid()
         if hasattr(os, "getgid"):

@@ -33,6 +33,12 @@ The JSON:API supports these login methods:
   OpenID Connect (`sso=oidc`). Point `--shib-url` at the SSO link of your Stud.IP login page,
   e.g. `https://e-learning.tuhh.de/index.php?again=yes&sso=oidc`. The Stud.IP session is renewed automatically when it expires.
 
+With `--extras announcements,wiki,links`, every course folder additionally gets the course's announcements and wiki
+pages as Markdown files (`announcements/`, `wiki/`) and an HTML shortcut for each of its other tabs (participants,
+schedule, and plug-ins such as Mediasite, ILIAS or Vips) that opens it in the browser.
+Put the course files in a subfolder with a format like `{semester-lexical}/{course}/files/{short-path}/{file-name}`.
+The shortcuts are read from the course page and need the `shib` login.
+
 Instead of storing the password in a file, `--pwcmd` can fetch it from your keyring:
 
 ```bash

@@ -25,6 +25,11 @@ def parse_args(dirs, argv=None, prog=None):
     studip_opts.add_argument("--studip-url", "--studip", help="Stud.IP API URL, either the legacy REST API "
                                                               "(.../api.php/) or the JSON:API (.../jsonapi.php/v1/)",
                              type=URL, default="https://studip.uni-passau.de/studip/api.php/")
+    studip_opts.add_argument("--extras", help="comma-separated extras to generate in each course folder (JSON:API only): "
+                                              "'announcements' and 'wiki' as Markdown files, 'links' as HTML shortcuts "
+                                              "to the course's other tabs. Use a format with a subfolder after {course} "
+                                              "for the files, e.g. {semester-lexical}/{course}/files/{short-path}/{file-name}",
+                             type=lambda v: frozenset(x.strip() for x in v.split(",") if x.strip()), default=frozenset())
     studip_opts.add_argument("--api", help="Stud.IP API to use; 'auto' uses the JSON:API if the URL points to it "
                                            "or if the instance no longer provides the legacy REST API (Stud.IP 6+)",
                              choices=["auto", "legacy", "jsonapi"], default="auto")

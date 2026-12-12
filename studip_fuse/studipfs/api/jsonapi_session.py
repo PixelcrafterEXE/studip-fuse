@@ -8,6 +8,7 @@ Authentication works via HTTP Basic auth, a personal access token (``Authorizati
 or a Stud.IP session cookie (as obtained by the Shibboleth login). OAuth1 is not supported by the JSON:API.
 """
 import logging
+import re
 import time
 from collections import defaultdict
 from datetime import datetime
@@ -39,6 +40,21 @@ def jsonapi_url_for(legacy_url) -> URL:
     if not sep:
         raise ValueError("Can't derive the JSON:API URL from %s" % url)
     return url.with_path(prefix + "jsonapi.php/v1/").with_query(None)
+
+
+HTML_MARKER = "<!--HTML-->"
+HTML_TAG_RE = re.compile(r"<(p|div|br|ul|ol|li|h[1-6]|a|strong|em|b|i|table|span|img)\b", re.IGNORECASE)
+
+
+def studip_text_to_markdown(text: str) -> str:
+    """Stud.IP stores formatted text as HTML (WYSIWYG editor, often marked with <!--HTML-->) or in its older
+    wiki-like markup. Convert HTML to Markdown; the markup is mostly readable as it is and kept."""
+    text = text.strip()
+    if text.startswith(HTML_MARKER) or HTML_TAG_RE.search(text):
+        from markdownify import markdownify
+        text = markdownify(text.replace(HTML_MARKER, ""), heading_style="ATX", bullets="-")
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text
 
 
 def _timestamp(value) -> Optional[int]:
@@ -258,6 +274,85 @@ class JsonApiStudIPSession(StudIPSession):
 
     async def get_file_details(self, parent) -> FrozenDict:
         return self.convert_file(await self.get_resource("file-refs/%s" % self.extract_id(parent)))
+
+    # course extras: announcements, wiki pages and the tabs of a course  ###############################################
+
+    @property
+    def studip_root(self) -> URL:
+        """The Stud.IP installation the API belongs to, e.g. https://host/studip/ for https://host/studip/jsonapi.php/v1/"""
+        prefix = self.studip_base.path.partition("jsonapi.php")[0]
+        return self.studip_base.with_path(prefix or "/").with_query(None)
+
+    async def iter_documents(self, url) -> AsyncGenerator[FrozenDict, None]:
+        """Like iter_resources, but yields (resource, included resources by (type, id)) to resolve includes."""
+        url = self.studip_url(url)
+        if "page[limit]" not in url.query:
+            url = url.update_query({"page[limit]": str(PAGE_LIMIT)})
+        while url:
+            doc = await self.get_studip_json(url)
+            included = {(r["type"], r["id"]): r for r in doc.get("included", [])}
+            for resource in doc["data"]:
+                yield resource, included
+            next_url = doc.get("links", {}).get("next")
+            url = self.studip_url(next_url) if next_url else None
+
+    @staticmethod
+    def _author_name(resource, included):
+        data = resource.get("relationships", {}).get("author", {}).get("data")
+        user = included.get(("users", data["id"])) if isinstance(data, Mapping) else None
+        return user["attributes"].get("formatted-name") if user else None
+
+    async def get_course_news(self, course) -> List[FrozenDict]:
+        url = URL("courses/%s/news" % self.extract_id(course)).with_query({"include": "author"})
+        news = []
+        async for res, included in self.iter_documents(url):
+            a = res["attributes"]
+            news.append(freeze({
+                "id": res["id"],
+                "title": a.get("title") or "",
+                "content": studip_text_to_markdown(a.get("content") or ""),
+                "date": _timestamp(a.get("publication-start")) or _timestamp(a.get("mkdate")),
+                "chdate": _timestamp(a.get("chdate")),
+                "author": self._author_name(res, included),
+            }))
+        return sorted(news, key=lambda n: n["date"] or 0, reverse=True)
+
+    async def get_course_wiki_pages(self, course) -> List[FrozenDict]:
+        url = URL("courses/%s/wiki-pages" % self.extract_id(course)).with_query({"include": "author"})
+        pages = []
+        async for res, included in self.iter_documents(url):
+            a = res["attributes"]
+            pages.append(freeze({
+                "id": res["id"],
+                "name": a.get("keyword") or a.get("name") or res["id"],
+                "content": studip_text_to_markdown(a.get("content") or ""),
+                "chdate": _timestamp(a.get("chdate")),
+                "version": a.get("version"),
+                "author": self._author_name(res, included),
+            }))
+        return sorted(pages, key=lambda p: p["name"].lower())
+
+    async def get_course_tabs(self, course) -> List[Tuple[str, URL]]:
+        """The tabs of a course page as (title, URL), read from its HTML navigation.
+        Needs a Stud.IP session cookie (shib login); returns nothing if the page can't be read."""
+        from bs4 import BeautifulSoup
+        page = self.studip_root.join(URL("dispatch.php/course/overview")).with_query({"cid": self.extract_id(course)})
+        try:
+            async with self.http.http_session.get(page) as resp:
+                if resp.status != 200:
+                    return []
+                soup = BeautifulSoup(await resp.text(), "lxml")
+                base = resp.url
+        except Exception as e:
+            log.debug("Could not read tabs of course %s", self.extract_id(course), exc_info=e)
+            return []
+        tabs = []
+        for a in soup.select("ul#tabs li a[href]"):
+            title = a.select_one(".tab-title")
+            title = " ".join((title or a).get_text(" ").split())
+            if title:
+                tabs.append((title, base.join(URL(a["href"], encoded=True))))
+        return tabs
 
     async def retrieve_file(self, file):
         return await self.http.retrieve(
