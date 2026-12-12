@@ -11,7 +11,7 @@ from typing import Awaitable, Callable, Iterable, Optional
 import attr
 
 
-__all__ = ["GeneratedFile", "GeneratedFolder", "GeneratedDownload", "unique_names"]
+__all__ = ["GeneratedFile", "GeneratedFolder", "GeneratedDownload", "unique_names", "link_html"]
 
 
 def _owner():
@@ -133,6 +133,15 @@ class GeneratedFolder(object):
     async def list_contents(self):
         for item in await self.load_contents(self.partial_path):
             yield item
+
+
+def link_html(title, url) -> bytes:
+    """A small HTML page that opens the given URL, used as a shortcut file."""
+    from html import escape
+    url, title = escape(str(url)), escape(title)
+    return ('<!DOCTYPE html>\n<html><head><meta charset="utf-8">\n'
+            '<meta http-equiv="refresh" content="0; url=%s">\n<title>%s</title></head>\n'
+            '<body><a href="%s">%s</a></body></html>\n' % (url, title, url, title)).encode()
 
 
 def unique_names(names_and_items, suffix):

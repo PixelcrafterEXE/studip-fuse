@@ -7,6 +7,7 @@ the dict layout the legacy API returned, so the path, formatting and caching lay
 Authentication works via HTTP Basic auth, a personal access token (``Authorization: Bearer``)
 or a Stud.IP session cookie (as obtained by the Shibboleth login). OAuth1 is not supported by the JSON:API.
 """
+import asyncio
 import logging
 import re
 import time
@@ -269,11 +270,35 @@ class JsonApiStudIPSession(StudIPSession):
         # unlike the legacy API, the JSON:API returns full resources here, so no further requests are needed per entry
         subfolders = [self.convert_folder(r) async for r in self.iter_resources("folders/%s/folders" % folder_id)]
         files = [self.convert_file(r) async for r in self.iter_resources("folders/%s/file-refs" % folder_id)]
+        files = await asyncio.gather(*(self.resolve_link_file(f) for f in files))
         folder = folder.set("subfolder_count", len(subfolders)).set("file_count", len(files))
         return folder, FrozenList(subfolders), FrozenList(files)
 
     async def get_file_details(self, parent) -> FrozenDict:
-        return self.convert_file(await self.get_resource("file-refs/%s" % self.extract_id(parent)))
+        return await self.resolve_link_file(self.convert_file(await self.get_resource("file-refs/%s" % self.extract_id(parent))))
+
+    async def resolve_link_file(self, file) -> FrozenDict:
+        """Files that are links to a URL (e.g. Mediasite recordings) can't be downloaded via the JSON:API
+        (Stud.IP 5.5 fails with an internal error). Stud.IP's own download link redirects to their target, so
+        detect them by that and turn them into an HTML shortcut "<name>.html" to the target."""
+        if file.get("mime_type") != "text/html" or not file.get("download_url"):
+            return file
+        url = self.studip_root.join(URL(file["download_url"].lstrip("/")))
+        try:
+            async with self.http.http_session.head(url, allow_redirects=False) as resp:
+                target = resp.headers.get("Location") if resp.status in (301, 302, 303, 307, 308) else None
+        except Exception as e:
+            log.debug("Could not check whether %s is a link", file["name"], exc_info=e)
+            return file
+        if not target:
+            return file
+        target = resp.url.join(URL(target))
+        if target.host == self.studip_root.host and target.path.endswith(("/index.php", "/login")):
+            return file  # redirected to the login page: no session cookie (e.g. basic auth), can't tell
+        from studip_fuse.studipfs.path.generated import link_html
+        content = link_html(file["name"], target)
+        name = file["name"] if file["name"].lower().endswith((".html", ".htm")) else file["name"] + ".html"
+        return file.update({"name": name, "size": len(content), "link_url": str(target), "link_content": content})
 
     # course extras: announcements, wiki pages and the tabs of a course  ###############################################
 
@@ -351,7 +376,7 @@ class JsonApiStudIPSession(StudIPSession):
             title = a.select_one(".tab-title")
             title = " ".join((title or a).get_text(" ").split())
             if title:
-                tabs.append((title, base.join(URL(a["href"], encoded=True))))
+                tabs.append((title, base.join(URL(a["href"]))))
         return tabs
 
     async def retrieve_file(self, file):

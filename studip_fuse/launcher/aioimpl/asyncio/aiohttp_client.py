@@ -314,7 +314,11 @@ class AiohttpDownload(Download):
                 log.debug("Extracted Content-Length from Content-Range: %s => %s", match,
                           match.groups() if match else "()")
                 total_length = match.group(3)
-            assert total_length, "Could not extract total file length from response %s" % repr(Download)
+            if not total_length:
+                # e.g. Stud.IP 5.5's JSON:API answers HEAD without Content-Length; the size from the file's
+                # metadata is still checked once the download completed
+                log.debug("Server sent no file length for %s, relying on the metadata (%s bytes)", self.url, self.total_length)
+                return
             assert self.total_length == int(total_length), \
                 "Was told to load Stud.IP file with size %s from HTTP download reporting size %s" % \
                 (self.total_length, total_length)

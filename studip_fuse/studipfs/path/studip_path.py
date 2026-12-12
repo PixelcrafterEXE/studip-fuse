@@ -203,11 +203,8 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
         return ("\n\n".join(filter(None, parts)) + "\n").encode()
 
     def link_html(self, title, url) -> bytes:
-        from html import escape
-        url, title = escape(str(url)), escape("%s - %s" % (title, self._course["title"]))
-        return ('<!DOCTYPE html>\n<html><head><meta charset="utf-8">\n'
-                '<meta http-equiv="refresh" content="0; url=%s">\n<title>%s</title></head>\n'
-                '<body><a href="%s">%s</a></body></html>\n' % (url, title, url, title)).encode()
+        from studip_fuse.studipfs.path.generated import link_html
+        return link_html("%s - %s" % (title, self._course["title"]), url)
 
     async def __list_semesters(self, item, out_queue):
         async for semester in self.session.get_semesters():
@@ -323,13 +320,17 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
             "semester": thaw(self._semester),
             "course": thaw(self._course),
             "folder": thaw(self._folder),
-            "file": thaw(self._file)
+            "file": {k: v for k, v in (thaw(self._file) or {}).items() if k != "link_content"} if self._file else None
         })
         return xattrs
 
     async def open_file(self, flags=None) -> Download:
         await self.access(flags)
         assert not self.is_folder, "open_file called on folder %s" % self
+        if self._file.get("link_content"):
+            from studip_fuse.studipfs.path.generated import GeneratedFile
+            return await GeneratedFile(self.partial_path, self._file["link_content"], int(self._file["chdate"]),
+                                       self.session.http.storage_dir).open_file()
         return await self.session.retrieve_file(self._file)
 
     # public properties  ###############################################################################################
