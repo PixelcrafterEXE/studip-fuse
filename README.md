@@ -240,7 +240,7 @@ You can use the following values in the format string for the generated paths:
 <dt>semester-id</dt>
 <dd>system-internal hexadecimal UUID of the semester<br/><i>Example: 36bd96b432c1169978c1594d2251e629</i></dd>
 <dt>semester-lexical</dt>
-<dd>full semester name, allowing alphabetic sorting<br/><i>Example: 2018 WS -19</i></dd>
+<dd>full semester name, allowing alphabetic sorting<br/><i>Example: 2018-19 WS</i></dd>
 <dt>semester-lexical-short</dt>
 <dd>shortened semester name, allowing alphabetic sorting<br/><i>Example: 2018WS</i></dd>
 <dt>semester-short</dt>

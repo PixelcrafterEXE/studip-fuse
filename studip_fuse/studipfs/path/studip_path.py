@@ -46,7 +46,11 @@ class Abbrev:
 
     @classmethod
     def semester_lexical(cls, title):
-        return cls.SEMESTER_RE.sub(r'20\2 \1 -\4', title).rstrip(" -")
+        # "WiSe 2024/25" -> "2024-25 WiSe", "SoSe 2025" -> "2025 SoSe"; sorts chronologically, as " " < "-"
+        def repl(m):
+            return "20%s%s %s" % (m.group(2), "-" + m.group(4) if m.group(4) else "", m.group(1))
+
+        return cls.SEMESTER_RE.sub(repl, title).strip()
 
     @classmethod
     def course_abbrev(cls, name):
