@@ -6,6 +6,35 @@ _studip-fuse_ uses the official Stud.IP REST API and authenticates via OAuth1, w
 Password-based login via the standard Stud.IP login (using HTTP Basic Auth `--login-method basic`) or Shibboleth (`--login-method shib`) is also possible.
 All connections to the university servers transporting the login data are made via HTTPS and your credentials will not be copied or distributed in any other way.
 
+> **About this fork:** upstream [N-Coder/studip-fuse](https://github.com/N-Coder/studip-fuse) has not been updated since 2020
+> and no longer runs on current Python. This fork ports it to Python ≥ 3.9 and current library versions
+> (aiohttp 3.8+, no `async_generator`/`async-exit-stack`/`pep487`/`cached_property`/`async-lru`/`setuptools-meta` shims)
+> and packages it for Arch Linux.
+> It also adds support for the Stud.IP JSON:API (`jsonapi.php/v1`), which replaces the legacy REST API (`api.php`) removed in Stud.IP 6.
+> The Nautilus plug-in targets the old Nautilus 3 extension API and has not been ported.
+
+# Installation on Arch Linux
+
+```bash
+paru -S studip-fuse   # or any other AUR helper
+```
+
+## Stud.IP 6 and newer (JSON:API)
+
+Stud.IP 6 removed the REST API (`api.php`) and the OAuth1 login this driver originally used.
+studip-fuse now detects this automatically and uses the JSON:API of the same instance instead
+(force it with `--api jsonapi`, or point `--studip-url` at `https://<host>/studip/jsonapi.php/v1/`).
+The JSON:API supports these login methods:
+
+- `--login-method token`: a personal access token, if your instance allows creating them in your profile settings.
+  Store the token in the file given by `--pwfile` or enter it with `--pwfile -`.
+- `--login-method basic`: your Stud.IP username and password (only for accounts using the built-in Stud.IP login).
+- `--login-method shib`: Shibboleth single sign-on, see below.
+
+```bash
+studip-fuse mueller123 ~/Stud.IP --studip-url https://studip.example.org/studip/jsonapi.php/v1/ --login-method token --pwfile=- --foreground
+```
+
 # Installation (on Ubuntu 18.04)
 
 Install the debian packages `python3` (providing binary `python3` version &geq; 3.6), `python3-pip` (providing binary `pip3` version &geq; 9) and `fuse` on your system via apt:

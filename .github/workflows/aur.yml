@@ -1,0 +1,100 @@
+name: Build and publish to AUR
+
+# Publishes aur/*/PKGBUILD to the AUR.
+# - pushing a tag vX.Y releases that version of studip-fuse (pkgver is taken from the newest v* tag)
+# - pushing a change under aur/ to master (e.g. a pkgrel bump or python-refuse update) republishes
+# Nothing is pushed to the AUR if the build or the smoke test fails, or if the package did not change.
+#
+# Needs the repository secret AUR_SSH_PRIVATE_KEY: a private key whose public half is
+# registered in the AUR account that maintains the packages.
+
+on:
+  push:
+    tags: ['v*']
+    branches: [master]
+    paths: ['aur/**', '.github/workflows/aur.yml']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Push to the AUR (otherwise only build and test)
+        type: boolean
+        default: true
+
+concurrency:
+  group: aur
+  cancel-in-progress: false
+
+jobs:
+  aur:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install tools
+        run: |
+          pacman -Syu --noconfirm --needed git openssh pacman-contrib \
+            python-build python-installer python-setuptools python-wheel
+          useradd -m builder
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set studip-fuse version from newest tag
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          tag=$(git describe --tags --abbrev=0 --match 'v*')
+          ver=${tag#v}
+          grep -q "__version__ = \"$ver\"" studip_fuse/__init__.py \
+            || { echo "::error::tag $tag does not match studip_fuse/__init__.py"; exit 1; }
+          sed -i "s/^pkgver=.*/pkgver=$ver/" aur/studip-fuse/PKGBUILD
+          echo "studip-fuse $ver"
+
+      - name: Build packages
+        run: |
+          chown -R builder: aur
+          for pkg in python-refuse studip-fuse; do
+            su builder -c "cd aur/$pkg && updpkgsums && makepkg --nodeps --cleanbuild --noconfirm"
+          done
+
+      - name: Smoke test
+        run: |
+          pacman -U --noconfirm aur/python-refuse/*.pkg.tar.zst aur/studip-fuse/*.pkg.tar.zst
+          studip-fuse --version
+          python -W error::SyntaxWarning -c "
+          import importlib, pkgutil, studip_fuse
+          for m in pkgutil.walk_packages(studip_fuse.__path__, 'studip_fuse.'):
+              if not m.name.startswith('studip_fuse.ext.'):
+                  importlib.import_module(m.name)
+          "
+
+      - name: Publish to AUR
+        if: github.event_name != 'workflow_dispatch' || inputs.publish
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          [ -n "$AUR_SSH_PRIVATE_KEY" ] || { echo "::error::secret AUR_SSH_PRIVATE_KEY is not set"; exit 1; }
+          install -dm700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -t ed25519 aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for pkg in python-refuse studip-fuse; do
+            rm -rf "/tmp/aur-$pkg"
+            git clone "ssh://aur@aur.archlinux.org/$pkg.git" "/tmp/aur-$pkg"
+            cp "aur/$pkg/PKGBUILD" "/tmp/aur-$pkg/"
+            (cd "aur/$pkg" && su builder -c "makepkg --printsrcinfo") > "/tmp/aur-$pkg/.SRCINFO"
+            cd "/tmp/aur-$pkg"
+            git add PKGBUILD .SRCINFO
+            if git diff --cached --quiet; then
+              echo "$pkg: unchanged"
+            else
+              ver=$(sed -n 's/^\tpkgver = //p;s/^\tpkgrel = /-/p' .SRCINFO | tr -d '\n')
+              git commit -q -m "Update to $ver" -m "From $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+              git push origin HEAD:master
+              echo "$pkg: published $ver"
+            fi
+            cd "$GITHUB_WORKSPACE"
+          done
