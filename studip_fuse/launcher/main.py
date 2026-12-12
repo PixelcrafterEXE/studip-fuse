@@ -94,10 +94,22 @@ def main(argv=None):
             from studip_fuse.studipfs.api.jsonapi_session import is_jsonapi_url
             if args.api == "jsonapi" or is_jsonapi_url(args.studip_url):
                 log.error("The Stud.IP JSON:API doesn't support OAuth1, use --login-method token, basic or shib")
-                return
+                return 1
             login_oauth_args(args)
         else:
-            if args.pwfile == "-":
+            if args.pwcmd:
+                import shlex
+                import subprocess
+                try:
+                    password = subprocess.run(shlex.split(args.pwcmd), check=True, stdout=subprocess.PIPE,
+                                              text=True).stdout.rstrip("\n")
+                except (OSError, subprocess.CalledProcessError) as e:
+                    log.error("Could not get the password from --pwcmd: %s", e)
+                    return 1
+                if not password:
+                    log.error("--pwcmd printed no password")
+                    return 1
+            elif args.pwfile == "-":
                 from getpass import getpass
                 password = getpass()
             else:
@@ -107,7 +119,7 @@ def main(argv=None):
                 except FileNotFoundError as e:
                     log.warning("%s. Either specify a file from which your Stud.IP password can be read "
                                 "or use `--pwfile -` to enter it using a prompt in the shell." % e)
-                    return
+                    return 1
             args.get_password = lambda: password  # wrap in lambda to prevent printing
 
         log.info("Going to mount at %s (uid=%s, gid=%s, pid=%s, python pid=%s)", os.path.abspath(args.mount),
@@ -116,6 +128,9 @@ def main(argv=None):
             # this calls fork if args.foreground == False (and breaks running asyncio loops due to https://bugs.python.org/issue21998)
             # XXX on windows args.mount may not exist, on Linux it must exist
             FUSE(fuse_ops, args.mount, debug=fuse_args.pop("debug_fuse"), **fuse_args)
+            if fuse_ops.setup_exception:
+                log.error("Mounting failed: %s", fuse_ops.setup_exception)
+                return 1
         except RuntimeError as e:
             if more_itertools.first(e.args, None) in FUSE_ERROR_CODES:
                 msg = FUSE_ERROR_CODES[e.args[0]]
@@ -126,13 +141,14 @@ def main(argv=None):
             else:
                 raise
     except SystemExit:
-        pass
+        raise
     except:
         log.error("main() function quit exceptionally", exc_info=True)
+        return 1
     finally:
         log_status("TERMINATED", args=args, level=logging.DEBUG)
         log.debug("Program terminated")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

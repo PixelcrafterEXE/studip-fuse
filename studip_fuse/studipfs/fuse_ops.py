@@ -74,6 +74,7 @@ class FUSEView(object):
     loop_setup_fn = attr.ib()
 
     loop_future = attr.ib(init=False, default=None)
+    setup_exception = attr.ib(init=False, default=None)  # set if mounting failed, e.g. because of a failed login
     loop_thread = attr.ib(init=False, default=None)
 
     loop_stop_fn = attr.ib(init=False, default=None)
@@ -119,7 +120,11 @@ class FUSEView(object):
         self.loop_thread.start()
 
         log.debug("Event loop thread started, waiting for initialization to complete")
-        self.loop_stop_fn, self.loop_run_fn, self.root_rp = self.loop_future.result()
+        try:
+            self.loop_stop_fn, self.loop_run_fn, self.root_rp = self.loop_future.result()
+        except BaseException as e:
+            self.setup_exception = e
+            raise
 
         log_status("READY", args=self.log_args)
         log.info("Mounting complete")
