@@ -8,6 +8,8 @@ Authentication works via HTTP Basic auth, a personal access token (``Authorizati
 or a Stud.IP session cookie (as obtained by the Shibboleth login). OAuth1 is not supported by the JSON:API.
 """
 import logging
+import time
+from collections import defaultdict
 from datetime import datetime
 from typing import List, Mapping, Optional, Tuple
 
@@ -18,7 +20,7 @@ from pyrsistent import freeze, pvector as FrozenList
 from yarl import URL
 
 from studip_fuse.studipfs.api.aiointerface import AsyncGenerator, FrozenDict
-from studip_fuse.studipfs.api.session import StudIPSession, asyncified_iter
+from studip_fuse.studipfs.api.session import StudIPSession
 
 __all__ = ["JsonApiStudIPSession", "is_jsonapi_url", "jsonapi_url_for"]
 log = logging.getLogger(__name__)
@@ -60,6 +62,7 @@ def _rel_id(resource: Mapping, name: str) -> Optional[str]:
 class JsonApiStudIPSession(StudIPSession):
     studip_sem_type_names = attr.ib(init=False, default=None)  # type: FrozenDict # sem-type id -> name
     studip_sem_class_names = attr.ib(init=False, default=None)  # type: FrozenDict # sem-class id -> name
+    studip_semester_courses = attr.ib(init=False, default=None)  # type: FrozenDict # semester id -> list of courses
 
     # JSON:API access  #################################################################################################
 
@@ -193,14 +196,44 @@ class JsonApiStudIPSession(StudIPSession):
             "name": a.get("formatted-name"),
         })
 
+    async def get_semester_courses(self):
+        """Assign the user's courses to semesters the way Stud.IP's "My courses" page does (MyRealmModel):
+        a course is listed in every semester from its start to its end semester, an open-ended course (no end
+        semester) only in the current semester. Semesters without courses are left out."""
+        if self.studip_semester_courses is None:
+            semesters = sorted(self.studip_semester.values(), key=lambda s: s["begin"])
+            index = {s["id"]: i for i, s in enumerate(semesters)}
+            now = time.time()
+            current = next((i for i, s in enumerate(semesters) if s["begin"] <= now <= s["end"]), None)
+            if current is None:  # between two semesters: the next one, as Stud.IP takes the first non-past semester
+                current = next((i for i, s in enumerate(semesters) if s["begin"] > now), len(semesters) - 1)
+
+            assigned = defaultdict(list)
+            user = await self.get_user()
+            async for res in self.iter_resources("users/%s/courses" % user["id"]):
+                course = self.convert_course(res)
+                start, end = index.get(_rel_id(res, "start-semester")), index.get(_rel_id(res, "end-semester"))
+                if start is None or end is None:
+                    assigned[current].append(course)
+                else:
+                    for i in range(start, end + 1):
+                        assigned[i].append(course)
+            self.studip_semester_courses = freeze({
+                semesters[i]["id"]: sorted(courses, key=lambda c: c["title"]) for i, courses in assigned.items()})
+        return self.studip_semester_courses
+
+    async def get_semesters_(self):
+        semester_courses = await self.get_semester_courses()
+        for semester in sorted(self.studip_semester.values(), key=lambda s: s["begin"]):
+            if semester["id"] in semester_courses:
+                yield semester
+
     def get_semesters(self) -> AsyncGenerator[FrozenDict, None]:
-        return asyncified_iter(sorted(self.studip_semester.values(), key=lambda s: s["begin"]))
+        return self.get_semesters_()
 
     async def get_courses_(self, semester):
-        user = await self.get_user()
-        url = URL("users/%s/courses" % user["id"]).with_query({"filter[semester]": self.extract_id(semester)})
-        async for res in self.iter_resources(url):
-            yield self.convert_course(res)
+        for course in (await self.get_semester_courses()).get(self.extract_id(semester), []):
+            yield course
 
     async def get_course_root_folder(self, course) -> Tuple[FrozenDict, List, List]:
         # the folder list of a course starts with its top folder, followed by all visible subfolders
