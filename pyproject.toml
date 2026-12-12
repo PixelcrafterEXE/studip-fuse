@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "studip-fuse"
 dynamic = ["version"]
 description = "Python FUSE drive for courses and files available through the Stud.IP University Access Portal"
 readme = "README.md"
-license = { text = "GPL-3.0-or-later" }
+license = "GPL-3.0-or-later"
 authors = [{ name = "Niko Fink", email = "studip-fuse@niko.fink.bayern" }]
 requires-python = ">=3.9"
 dependencies = [
@@ -27,7 +27,6 @@ dependencies = [
     "yarl",
 ]
 classifiers = [
-    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
     "Framework :: AsyncIO",
     "Programming Language :: Python :: 3",
     "Topic :: System :: Filesystems",
