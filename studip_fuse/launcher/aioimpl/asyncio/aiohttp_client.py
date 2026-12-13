@@ -84,14 +84,27 @@ class AiohttpClient(BaseHTTPClient):
                 self.auth_generation += 1
         return True
 
+    RETRY_DELAYS = (2, 5, 15)  # seconds to wait before retrying after a connection problem
+
+    async def request_with_retries(self, method, url, **kwargs):
+        """http_session.request(), retried a few times on connection problems (e.g. a short network outage)."""
+        for delay in self.RETRY_DELAYS + (None,):
+            try:
+                return await self.http_session.request(method, url, **kwargs)
+            except (aiohttp.ClientConnectionError, asyncio.TimeoutError) as e:
+                if delay is None:
+                    raise
+                log.info("%s %s failed (%s), retrying in %ss", method, url, e, delay)
+                await asyncio.sleep(delay)
+
     @asynccontextmanager
     async def request(self, method, url, **kwargs):
         """Like http_session.request(), but logs in again once if the session expired."""
         generation = self.auth_generation
-        resp = await self.http_session.request(method, url, **kwargs)
+        resp = await self.request_with_retries(method, url, **kwargs)
         if resp.status == 401 and await self.reauthenticate(generation):
             resp.release()
-            resp = await self.http_session.request(method, url, **kwargs)
+            resp = await self.request_with_retries(method, url, **kwargs)
         try:
             yield resp
         finally:
@@ -185,43 +198,31 @@ class AiohttpDownload(Download):
 
     @property
     def is_loading(self) -> bool:
+        # The background task sets DONE just before it closes the file and response, so the state alone isn't
+        # enough: also count a running task as loading (getxattr may ask at exactly that moment).
         if self.state == DownloadState.VALIDATING:
             return True
-        elif self.state == DownloadState.LOADING:
-            assert self.future is not None and not self.future.done()
-            return True
-        else:
-            assert self.state in [DownloadState.EMPTY, DownloadState.DONE, DownloadState.FAILED]
-            assert self.future is None or self.future.done()
-            return False
+        return self.future is not None and not self.future.done()
 
     @property
     def is_completed(self) -> bool:
-        if self.state == DownloadState.DONE:
-            assert not self.exception()
-            return True
-        else:
-            return False
+        return self.state == DownloadState.DONE and not self.is_loading and not self.exception()
 
     def exception(self):
         if self.future and self.future.done():
             try:
-                exc = self.future.exception()
+                return self.future.exception()
             except CancelledError as e:
-                exc = e
-            if exc:
-                assert self.state == DownloadState.FAILED
-            else:
-                assert self.state == DownloadState.DONE
-            return exc
+                return e
+        return None
 
     async def aclose(self, exc_type=None, exc_val=None, exc_tb=None):
-        if self.future:
-            if self.future.done() and self.future.exception():
-                # don't await a failed future multiple times, this will mess up the stack trace
-                raise RuntimeError("Background download failed: %s" % self.future) from self.future.exception()
-            await self.future
-        assert not self.is_loading
+        """Wait for a running background download, e.g. on shutdown. Failures are reported by await_readable."""
+        if self.future and not self.future.done():
+            try:
+                await self.future
+            except Exception as e:
+                log.debug("Background download of %s failed", self.url, exc_info=e)
 
     @asynccontextmanager
     async def state_manager(self):
@@ -255,7 +256,11 @@ class AiohttpDownload(Download):
             assert await self.is_cached_locally(), "Cache file %s is gone." % self.local_path
             return
 
-        await self.aclose()  # ensure old Future was properly awaited first
+        if self.exception():
+            # a previous attempt failed (e.g. the network was down): try again
+            log.info("Retrying failed download of %s (%s)", self.local_path, self.exception())
+            self.future = None
+            self.state = DownloadState.EMPTY
         async with AsyncExitStack() as stack:
             await stack.enter_async_context(self.state_manager())
 
@@ -276,7 +281,9 @@ class AiohttpDownload(Download):
             self.future = asyncio.ensure_future(self.run_in_background(stack.pop_all(), aiofile, resp))
 
     async def await_readable(self, offset=0, length=-1):
-        await self.aclose()  # TODO would be sufficient to only wait for requested range
+        # TODO would be sufficient to only wait for requested range
+        if self.future:
+            await self.future  # raises if the download failed, so the read fails instead of returning partial data
 
     async def is_cached_locally(self):
         try:
