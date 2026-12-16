@@ -46,6 +46,21 @@ secret-tool store --label="Stud.IP" service studip-fuse user mueller123   # asks
 studip-fuse mueller123 ~/Stud.IP --pwcmd "secret-tool lookup service studip-fuse user mueller123" ...
 ```
 
+`--pwcmd` gives up after 60 seconds. Note that the GNOME keyring stays locked after logging in without a
+password (e.g. by fingerprint or face recognition with Howdy), so `secret-tool` waits for an unlock prompt.
+For a systemd user service, an encrypted systemd credential needs no keyring:
+
+```bash
+systemd-ask-password -n | systemd-creds encrypt --user --name=studip-password - ~/.config/credstore.encrypted/studip-password
+```
+
+```ini
+[Service]
+LoadCredentialEncrypted=studip-password
+ExecStart=/usr/bin/studip-fuse mueller123 %h/Stud.IP --pwfile %d/studip-password --foreground ...
+Restart=on-failure
+```
+
 ```bash
 studip-fuse mueller123 ~/Stud.IP --studip-url https://studip.example.org/studip/jsonapi.php/v1/ --login-method token --pwfile=- --foreground
 ```

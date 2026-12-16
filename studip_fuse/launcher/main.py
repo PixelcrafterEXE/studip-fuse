@@ -101,9 +101,11 @@ def main(argv=None):
                 import shlex
                 import subprocess
                 try:
+                    # time out: e.g. secret-tool waits forever if the keyring is still locked right after login,
+                    # exiting instead lets systemd's Restart=on-failure try again later
                     password = subprocess.run(shlex.split(args.pwcmd), check=True, stdout=subprocess.PIPE,
-                                              text=True).stdout.rstrip("\n")
-                except (OSError, subprocess.CalledProcessError) as e:
+                                              text=True, timeout=60).stdout.rstrip("\n")
+                except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
                     log.error("Could not get the password from --pwcmd: %s", e)
                     return 1
                 if not password:
