@@ -28,6 +28,7 @@ __all__ = ["JsonApiStudIPSession", "is_jsonapi_url", "jsonapi_url_for"]
 log = logging.getLogger(__name__)
 
 PAGE_LIMIT = 100
+UNLOCK_FOLDER_NAME = ".studip-fuse"  # hidden folder in the user's personal files for temporary unlock copies
 
 
 def is_jsonapi_url(url) -> bool:
@@ -80,6 +81,10 @@ class JsonApiStudIPSession(StudIPSession):
     studip_sem_type_names = attr.ib(init=False, default=None)  # type: FrozenDict # sem-type id -> name
     studip_sem_class_names = attr.ib(init=False, default=None)  # type: FrozenDict # sem-class id -> name
     studip_semester_courses = attr.ib(init=False, default=None)  # type: FrozenDict # semester id -> list of courses
+    unlock_locked_files = attr.ib(init=False, default=False)  # type: bool # download frontend-locked files via a copy
+    _unlock_lock = attr.ib(init=False, default=attr.Factory(asyncio.Lock))  # type: asyncio.Lock
+    _unlock_folder_id = attr.ib(init=False, default=None)  # type: Optional[str]
+    _security_token = attr.ib(init=False, default=None)  # type: Optional[str]
 
     # JSON:API access  #################################################################################################
 
@@ -386,3 +391,102 @@ class JsonApiStudIPSession(StudIPSession):
             overwrite_created=datetime.fromtimestamp(int(file["chdate"])),
             expected_size=int(file["size"])
         )
+
+    # downloading frontend-locked files via a personal copy  ###########################################################
+
+    async def get_security_token(self) -> str:
+        """Stud.IP's legacy web endpoints need a security_token (CSRF ticket), scraped from any dispatch page."""
+        if self._security_token is None:
+            from bs4 import BeautifulSoup
+            async with self.http.http_session.get(self.studip_root.join(URL("dispatch.php/files"))) as resp:
+                resp.raise_for_status()
+                field = BeautifulSoup(await resp.text(), "lxml").find("input", {"name": "security_token"})
+            if not field or not field.get("value"):
+                raise RuntimeError("Could not obtain a Stud.IP security token")
+            self._security_token = field["value"]
+        return self._security_token
+
+    async def ensure_unlock_folder(self) -> str:
+        """Return the id of a '.studip-fuse' folder in the user's personal files, creating it if needed, and clean
+        out any copies an interrupted earlier unlock left behind."""
+        if self._unlock_folder_id is not None:
+            return self._unlock_folder_id
+        user = await self.get_user()
+        folders = [f async for f in self.iter_resources("users/%s/folders" % user["id"])]
+        root = first((f for f in folders if not _rel_id(f, "parent")), None)
+        if root is None:
+            raise RuntimeError("Could not find the personal file area")
+        existing = first((f for f in folders if _rel_id(f, "parent") == root["id"]
+                          and f["attributes"].get("name") == UNLOCK_FOLDER_NAME), None)
+        if existing is not None:
+            folder_id = existing["id"]
+        else:
+            body = {"data": {"type": "folders",
+                             "attributes": {"name": UNLOCK_FOLDER_NAME, "folder-type": "StandardFolder",
+                                            "description": "Temporary copies made by studip-fuse. Safe to delete."},
+                             "relationships": {"parent": {"data": {"type": "folders", "id": root["id"]}}}}}
+            folder_id = (await self.post_json("folders/%s/folders" % root["id"], body))["data"]["id"]
+        # remove leftovers from interrupted runs
+        async for ref in self.iter_resources("folders/%s/file-refs" % folder_id):
+            await self.delete_file_ref(ref["id"])
+        self._unlock_folder_id = folder_id
+        return folder_id
+
+    async def post_json(self, url, body) -> dict:
+        async with self.http.http_session.post(self.studip_url(url), json=body,
+                                               headers={"Content-Type": "application/vnd.api+json"}) as resp:
+            resp.raise_for_status()
+            return await resp.json(content_type=None)
+
+    async def delete_file_ref(self, ref_id):
+        async with self.http.http_session.delete(self.studip_url("file-refs/%s" % ref_id)) as resp:
+            if resp.status not in (200, 202, 204, 404):
+                resp.raise_for_status()
+
+    async def copy_to_folder(self, src_ref_id, dest_folder_id) -> str:
+        """Copy a file-ref into a folder via Stud.IP's legacy web endpoint, which (unlike every JSON:API download
+        route) only requires the source folder to be readable, not downloadable. Returns the new file-ref id."""
+        token = await self.get_security_token()
+        url = self.studip_root.join(URL("dispatch.php/file/choose_file/%s" % dest_folder_id))
+        data = {"to_folder_id": dest_folder_id, "file_id": src_ref_id, "security_token": token}
+        async with self.http.http_session.post(url, data=data,
+                                               headers={"X-Requested-With": "XMLHttpRequest"}) as resp:
+            resp.raise_for_status()
+            result = await resp.json(content_type=None)
+        new_id = (result.get("html") or {}).get("id")
+        if not new_id:
+            raise RuntimeError("Copying the locked file did not return a new file: %s" % result)
+        return new_id
+
+    async def retrieve_locked_file(self, file):
+        import os
+        import aiofiles
+        from studip_fuse.studipfs.path.generated import GeneratedDownload
+
+        uid = file["id"]
+        local_path = os.path.join(self.http.storage_dir, "unlocked-%s" % uid)
+        expected_size = int(file["size"])
+        mtime = int(file["chdate"])
+        try:
+            st = os.stat(local_path)
+            if st.st_size == expected_size:  # already fetched in an earlier run
+                return GeneratedDownload(local_path)
+        except FileNotFoundError:
+            pass
+
+        async with self._unlock_lock:  # one copy at a time keeps the temp folder tidy
+            folder_id = await self.ensure_unlock_folder()
+            new_ref = await self.copy_to_folder(uid, folder_id)
+            try:
+                tmp = local_path + ".part"
+                async with self.http.http_session.get(self.studip_url("file-refs/%s/content" % new_ref)) as resp:
+                    resp.raise_for_status()
+                    async with aiofiles.open(tmp, "wb") as f:
+                        async for chunk in resp.content.iter_chunked(1 << 16):
+                            await f.write(chunk)
+                os.utime(tmp, (mtime, mtime))
+                os.replace(tmp, local_path)
+            finally:
+                await self.delete_file_ref(new_ref)
+        log.info("Downloaded frontend-locked file %s via a personal copy", file["name"])
+        return GeneratedDownload(local_path)

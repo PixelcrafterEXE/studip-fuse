@@ -39,6 +39,12 @@ schedule, and plug-ins such as Mediasite, ILIAS or Vips) that opens it in the br
 Put the course files in a subfolder with a format like `{semester-lexical}/{course}/files/{short-path}/{file-name}`.
 The shortcuts are read from the course page and need the `shib` login.
 
+Some Stud.IP files are only locked in the web frontend: you cannot download them directly, but you may copy them
+into your personal files and download them from there. With `--unlock-locked-files` (JSON:API only, off by default
+because it writes to your account), studip-fuse does exactly that on the fly: it copies such a file into a hidden
+`.studip-fuse` folder in your personal files, downloads the copy and deletes it again. Leftovers from an interrupted
+copy are cleaned up on the next start.
+
 Instead of storing the password in a file, `--pwcmd` can fetch it from your keyring:
 
 ```bash

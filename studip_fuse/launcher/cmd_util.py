@@ -30,6 +30,10 @@ def parse_args(dirs, argv=None, prog=None):
                                               "to the course's other tabs. Use a format with a subfolder after {course} "
                                               "for the files, e.g. {semester-lexical}/{course}/files/{short-path}/{file-name}",
                              type=lambda v: frozenset(x.strip() for x in v.split(",") if x.strip()), default=frozenset())
+    studip_opts.add_argument("--unlock-locked-files", action="store_true",
+                             help="download files that Stud.IP only locks in its web frontend (JSON:API only): copy "
+                                  "each into a '.studip-fuse' folder in your personal files, download the copy, then "
+                                  "delete it. This writes to your Stud.IP account, so it is off by default.")
     studip_opts.add_argument("--api", help="Stud.IP API to use; 'auto' uses the JSON:API if the URL points to it "
                                            "or if the instance no longer provides the legacy REST API (Stud.IP 6+)",
                              choices=["auto", "legacy", "jsonapi"], default="auto")

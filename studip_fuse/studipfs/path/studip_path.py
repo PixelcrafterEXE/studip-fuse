@@ -247,15 +247,24 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
                     new_known_data={**item, Folder: subfolder},
                     increment_path_segments=False))
 
+    def _can_unlock(self) -> bool:
+        # a frontend-locked but readable file can still be fetched via a personal copy, if the user opted in
+        return bool(self._file) and self._file.get("is_readable", True) \
+            and not self._file.get("is_downloadable", True) \
+            and getattr(self.session, "unlock_locked_files", False) \
+            and hasattr(self.session, "retrieve_locked_file")
+
     async def access(self, mode):
-        if self._file and not (self._file.get("is_downloadable", True) and self._file.get("is_readable", True)):
+        if self._file and not (self._file.get("is_downloadable", True) and self._file.get("is_readable", True)) \
+                and not self._can_unlock():
             raise FuseOSError(errno.EACCES)
         await super(StudIPPath, self).access(mode)
 
     async def getattr(self):
         d = dict(st_ino=hash(self.partial_path), st_nlink=1,
                  st_mode=S_IFDIR if self.is_folder else S_IFREG)
-        if self.is_folder or (self._file.get("is_downloadable", True) and self._file.get("is_readable", True)):
+        if self.is_folder or (self._file.get("is_downloadable", True) and self._file.get("is_readable", True)) \
+                or self._can_unlock():
             d["st_mode"] |= S_IRUSR | S_IRGRP | S_IROTH
         if self.is_folder:
             d["st_mode"] |= S_IXUSR | S_IXGRP | S_IXOTH
@@ -331,6 +340,8 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
             from studip_fuse.studipfs.path.generated import GeneratedFile
             return await GeneratedFile(self.partial_path, self._file["link_content"], int(self._file["chdate"]),
                                        self.session.http.storage_dir).open_file()
+        if self._can_unlock():
+            return await self.session.retrieve_locked_file(self._file)
         return await self.session.retrieve_file(self._file)
 
     # public properties  ###############################################################################################
