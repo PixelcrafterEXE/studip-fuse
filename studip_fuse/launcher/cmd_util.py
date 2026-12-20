@@ -34,6 +34,10 @@ def parse_args(dirs, argv=None, prog=None):
                              help="download files that Stud.IP only locks in its web frontend (JSON:API only): copy "
                                   "each into a '.studip-fuse' folder in your personal files, download the copy, then "
                                   "delete it. This writes to your Stud.IP account, so it is off by default.")
+    studip_opts.add_argument("--writable", action="store_true",
+                             help="allow creating, modifying and deleting files and folders wherever Stud.IP grants "
+                                  "you write access (JSON:API only). Writes go to your Stud.IP account, so this is off "
+                                  "by default; read-only folders stay read-only.")
     studip_opts.add_argument("--api", help="Stud.IP API to use; 'auto' uses the JSON:API if the URL points to it "
                                            "or if the instance no longer provides the legacy REST API (Stud.IP 6+)",
                              choices=["auto", "legacy", "jsonapi"], default="auto")
@@ -102,11 +106,10 @@ def StoreNameValuePair(option_parser):
             ignored_values = []
             values = flatten(v.split(',') for v in values)
             for value in values:
-                if value in ["dev", "nodev", "exec", "noexec", "suid", "nosuid", "ro"]:
+                if value in ["dev", "nodev", "exec", "noexec", "suid", "nosuid", "ro", "rw"]:
                     # -o arguments set automatically from fstab that should be ignored
+                    # (read-only vs read-write is controlled by --writable, not the mount option)
                     ignored_values.append(value)
-                elif value == "rw":
-                    parser.error("Stud.IP FUSE only supports read-only mount")
                 else:
                     option_parser.parse_args(["--" + value], namespace)
             if ignored_values:

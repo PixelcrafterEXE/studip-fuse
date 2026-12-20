@@ -30,6 +30,10 @@ class _AlruCache(object):
     def peek(self, *args, **kwargs):
         return self._cache.get(self._key(args, kwargs))
 
+    def clear(self):
+        """Drop all cached results, forcing the next call to recompute (e.g. after a write)."""
+        self._cache.clear()
+
     def _discard_failed(self, key, task):
         if task.cancelled() or task.exception() is not None:
             if self._cache.get(key) is task:

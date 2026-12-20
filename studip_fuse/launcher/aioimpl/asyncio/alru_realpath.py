@@ -10,6 +10,20 @@ __all__ = ["CachingRealPath"]
 
 
 class CachingRealPath(RealPath.with_middleware(cache, cache), RealPath):
+    def invalidate(self):
+        # drop cached directory listings and resolutions (and the HTTP layer's JSON cache) so that
+        # a write (upload/delete/mkdir/...) becomes visible on the next readdir/getattr
+        for name in ("resolve", "list_contents"):
+            desc = getattr(type(self), name, None)
+            c = getattr(desc, "_cache", None)
+            if c is not None:
+                c.clear()
+        for vp in self.generating_vps:
+            http = getattr(getattr(vp, "session", None), "http", None)
+            cached_get_json = getattr(http, "get_json", None)
+            if cached_get_json is not None and hasattr(cached_get_json, "clear"):
+                cached_get_json.clear()
+
     async def getxattr(self):
         xattrs = await super(CachingRealPath, self).getxattr()
         if self.is_folder:

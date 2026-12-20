@@ -5,14 +5,14 @@ import re
 import warnings
 from datetime import datetime
 from enum import IntEnum
-from stat import S_IFDIR, S_IFREG, S_IRGRP, S_IROTH, S_IRUSR, S_IXGRP, S_IXOTH, S_IXUSR
+from stat import S_IFDIR, S_IFREG, S_IRGRP, S_IROTH, S_IRUSR, S_IWUSR, S_IXGRP, S_IXOTH, S_IXUSR
 from typing import FrozenSet, Optional, Tuple, Type
 
 import attr
 from functools import cached_property
 from refuse.high import FuseOSError
 
-from studip_fuse.avfs.path_util import join_path, path_name
+from studip_fuse.avfs.path_util import join_path, path_head, path_name
 from studip_fuse.avfs.virtual_path import FormatTokenGeneratorVirtualPath, VirtualPath
 from studip_fuse.studipfs.api.aiointerface import Download, Pipeline
 from studip_fuse.studipfs.api.session import StudIPSession
@@ -254,6 +254,76 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
             and getattr(self.session, "unlock_locked_files", False) \
             and hasattr(self.session, "retrieve_locked_file")
 
+    def _can_write(self) -> bool:
+        # writing is opt-in (--writable) and only where Stud.IP grants write access to the containing folder;
+        # for a file, self._folder is its parent folder (so it can be overwritten/deleted/renamed)
+        return getattr(self.session, "writable", False) \
+            and bool(self._folder) and bool(self._folder.get("is_writable", False))
+
+    @property
+    def writable_folder_id(self):
+        """The id of the Stud.IP folder this path *is*, if it is a writable folder with a concrete backing folder
+        (a real subfolder). The course's top file area has no backing folder here: use resolve_writable_folder_id."""
+        if self.is_folder and self._can_write():
+            return self._folder["id"]
+        return None
+
+    @cached_property
+    def _is_course_file_root(self) -> bool:
+        """Whether this folder is a course's top file area (the literal 'files' level): it has a course but no backing
+        folder, and its direct children are the course's root folder contents (its next segment is a folder/file token)."""
+        if self._folder is not None or self._course is None or not self.is_folder or not self.next_path_segments:
+            return False
+        head = path_head(self.next_path_segments)
+        return any(token in head for token in ("{path}", "{short-path}", "{file-"))
+
+    async def resolve_writable_folder_id(self):
+        """The id of the Stud.IP folder new entries should be created in, or None if it isn't writable. Resolves the
+        course root folder for the top file area (which has no backing folder in the path tree)."""
+        if not getattr(self.session, "writable", False) or not self.is_folder:
+            return None
+        if self._folder is not None:
+            return self._folder["id"] if self._folder.get("is_writable", False) else None
+        if self._is_course_file_root:
+            root, _, _ = await self.session.get_course_root_folder(self._course)
+            if root.get("is_writable", False):
+                return root["id"]
+        return None
+
+    # write operations, gated on write permission; the RealPath layer calls these on the backing VirtualPath  #########
+
+    async def make_child_folder(self, name):
+        folder_id = await self.resolve_writable_folder_id()
+        if not folder_id:
+            raise FuseOSError(errno.EACCES)
+        return await self.session.create_folder(folder_id, name)
+
+    async def create_child_file(self, name, local_path):
+        folder_id = await self.resolve_writable_folder_id()
+        if not folder_id:
+            raise FuseOSError(errno.EACCES)
+        return await self.session.upload_file(folder_id, name, local_path)
+
+    async def remove_file(self):
+        if self.is_folder or not self._can_write():
+            raise FuseOSError(errno.EACCES)
+        return await self.session.delete_file_ref(self._file["id"])
+
+    async def remove_folder(self):
+        if not (self.is_folder and self._can_write()):
+            raise FuseOSError(errno.EACCES)
+        return await self.session.delete_folder(self._folder["id"])
+
+    async def overwrite_file(self, local_path):
+        if self.is_folder or not self._can_write():
+            raise FuseOSError(errno.EACCES)
+        return await self.session.overwrite_file(self._file, local_path)
+
+    async def move_file_to(self, dest_folder_id, new_name):
+        if self.is_folder or not self._can_write():  # need write on the source folder to delete the original
+            raise FuseOSError(errno.EACCES)
+        return await self.session.move_file(self._file, dest_folder_id, new_name)
+
     async def access(self, mode):
         if self._file and not (self._file.get("is_downloadable", True) and self._file.get("is_readable", True)) \
                 and not self._can_unlock():
@@ -268,6 +338,15 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
             d["st_mode"] |= S_IRUSR | S_IRGRP | S_IROTH
         if self.is_folder:
             d["st_mode"] |= S_IXUSR | S_IXGRP | S_IXOTH
+        if self._can_write():
+            d["st_mode"] |= S_IWUSR
+        elif getattr(self.session, "writable", False) and self._is_course_file_root:
+            try:  # the top file area has no backing folder; its writability is the course root folder's
+                root, _, _ = await self.session.get_course_root_folder(self._course)
+                if root.get("is_writable", False):
+                    d["st_mode"] |= S_IWUSR
+            except Exception as e:
+                log.debug("Could not determine writability of %s: %s", self.partial_path, e)
         if hasattr(os, "getuid"):
             d["st_uid"] = os.getuid()
         if hasattr(os, "getgid"):

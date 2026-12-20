@@ -45,6 +45,13 @@ because it writes to your account), studip-fuse does exactly that on the fly: it
 `.studip-fuse` folder in your personal files, downloads the copy and deletes it again. Leftovers from an interrupted
 copy are cleaned up on the next start.
 
+By default the mount is read-only. With `--writable` (JSON:API only, off by default because writes go to your Stud.IP
+account), you can create, modify, rename and delete files and folders wherever Stud.IP grants you write access
+(a folder's `is-writable`); read-only folders stay read-only. New files are buffered locally and uploaded when
+closed; overwrites and renames re-upload the content and delete the old copy (Stud.IP's API cannot patch file
+content in place). Moving a whole folder is not supported. A deletion here deletes the file on Stud.IP, so use it
+with care.
+
 Instead of storing the password in a file, `--pwcmd` can fetch it from your keyring:
 
 ```bash

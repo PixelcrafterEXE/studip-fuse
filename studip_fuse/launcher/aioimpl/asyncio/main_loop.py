@@ -124,6 +124,7 @@ async def create_session(args, http_client) -> StudIPSession:
     url = args.studip_url if is_jsonapi_url(args.studip_url) else jsonapi_url_for(args.studip_url)
     session = JsonApiStudIPSession(studip_base=url, http=http_client)
     session.unlock_locked_files = args.unlock_locked_files
+    session.writable = getattr(args, "writable", False)
     return session
 
 

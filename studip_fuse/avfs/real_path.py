@@ -77,6 +77,56 @@ class RealPath(object):
     async def open_file(self, flags):
         return await one(self.generating_vps).open_file(flags)
 
+    # write support (delegated to the generating VirtualPath, which knows the backing Stud.IP ids)  ###################
+
+    def invalidate(self):
+        """Drop any cached listings so a write becomes visible. No-op unless a caching subclass overrides it."""
+        pass
+
+    def writable_folder_id(self):
+        """The id of the writable Stud.IP folder this path refers to (with a concrete backing folder), or None."""
+        for vp in self.generating_vps:
+            wid = getattr(vp, "writable_folder_id", None)
+            if wid:
+                return wid
+        return None
+
+    def writable(self) -> bool:
+        """Whether this (existing) path may be modified/deleted, i.e. its containing folder grants write access."""
+        return any(getattr(vp, "_can_write", bool)() for vp in self.generating_vps)
+
+    async def resolve_writable_folder_id(self):
+        """The id new entries should be created in here, or None if not writable (resolves the course root folder)."""
+        for vp in self.generating_vps:
+            resolver = getattr(vp, "resolve_writable_folder_id", None)
+            if resolver is not None:
+                wid = await resolver()
+                if wid:
+                    return wid
+        return None
+
+    def _writable_folder_vp(self):
+        for vp in self.generating_vps:
+            if getattr(vp, "writable_folder_id", None):
+                return vp
+        return one(self.generating_vps)
+
+    async def create_child(self, name, local_path):
+        return await self._writable_folder_vp().create_child_file(name, local_path)
+
+    async def mkdir_child(self, name):
+        return await self._writable_folder_vp().make_child_folder(name)
+
+    async def remove(self):
+        vp = one(self.generating_vps)
+        return await (vp.remove_folder() if self.is_folder else vp.remove_file())
+
+    async def overwrite(self, local_path):
+        return await one(self.generating_vps).overwrite_file(local_path)
+
+    async def move_to(self, dest_folder_id, new_name):
+        return await one(self.generating_vps).move_file_to(dest_folder_id, new_name)
+
     @classmethod
     def with_middleware(cls, resolve_annotation, list_contents_annotation, name="GenericMiddlewareRealPath"):
         return type(name, (cls,), {

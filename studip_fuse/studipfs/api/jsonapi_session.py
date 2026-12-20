@@ -8,13 +8,16 @@ Authentication works via HTTP Basic auth, a personal access token (``Authorizati
 or a Stud.IP session cookie (as obtained by the Shibboleth login). OAuth1 is not supported by the JSON:API.
 """
 import asyncio
+import json
 import logging
+import os
 import re
 import time
 from collections import defaultdict
 from datetime import datetime
 from typing import List, Mapping, Optional, Tuple
 
+import aiohttp
 import attr
 from aiohttp import ClientResponseError
 from more_itertools import first
@@ -82,6 +85,7 @@ class JsonApiStudIPSession(StudIPSession):
     studip_sem_class_names = attr.ib(init=False, default=None)  # type: FrozenDict # sem-class id -> name
     studip_semester_courses = attr.ib(init=False, default=None)  # type: FrozenDict # semester id -> list of courses
     unlock_locked_files = attr.ib(init=False, default=False)  # type: bool # download frontend-locked files via a copy
+    writable = attr.ib(init=False, default=False)  # type: bool # allow uploads/deletes where Stud.IP grants write access
     _unlock_lock = attr.ib(init=False, default=attr.Factory(asyncio.Lock))  # type: asyncio.Lock
     _unlock_folder_id = attr.ib(init=False, default=None)  # type: Optional[str]
     _security_token = attr.ib(init=False, default=None)  # type: Optional[str]
@@ -391,6 +395,77 @@ class JsonApiStudIPSession(StudIPSession):
             overwrite_created=datetime.fromtimestamp(int(file["chdate"])),
             expected_size=int(file["size"])
         )
+
+    # write support: uploads, deletes, folders and moves (JSON:API, verified on Stud.IP 5.5)  ##########################
+
+    async def upload_file(self, folder_id, name, local_path, terms_of_use_id=None) -> str:
+        """Upload a local file into the folder as a new file-ref, returning its id.
+        Stud.IP accepts a multipart POST with a JSON:API ``data`` part and the binary ``file`` part."""
+        data_doc = {"data": {"type": "file-refs", "attributes": {"name": name}}}
+        if terms_of_use_id:
+            data_doc["data"]["relationships"] = {
+                "terms-of-use": {"data": {"type": "terms-of-use", "id": terms_of_use_id}}}
+        form = aiohttp.FormData()
+        form.add_field("data", json.dumps(data_doc), content_type="application/vnd.api+json")
+        fh = open(local_path, "rb")  # aiohttp streams this during the request
+        try:
+            form.add_field("file", fh, filename=name, content_type="application/octet-stream")
+            async with self.http.http_session.post(
+                    self.studip_url("folders/%s/file-refs" % folder_id), data=form) as resp:
+                resp.raise_for_status()
+                location = resp.headers.get("Location")
+        finally:
+            fh.close()
+        ref_id = URL(location).name if location else None
+        if not ref_id:  # older instances may not send Location: find the just-uploaded ref by name
+            newest, newest_mkdate = None, -1
+            async for ref in self.iter_resources("folders/%s/file-refs" % folder_id):
+                if ref["attributes"].get("name") == name:
+                    mkdate = _timestamp(ref["attributes"].get("mkdate")) or 0
+                    if mkdate >= newest_mkdate:
+                        newest, newest_mkdate = ref["id"], mkdate
+            ref_id = newest
+        if not ref_id:
+            raise RuntimeError("Upload of %r to folder %s did not return a file id" % (name, folder_id))
+        return ref_id
+
+    async def create_folder(self, parent_id, name) -> str:
+        body = {"data": {"type": "folders",
+                         "attributes": {"name": name, "folder-type": "StandardFolder"},
+                         "relationships": {"parent": {"data": {"type": "folders", "id": parent_id}}}}}
+        return (await self.post_json("folders/%s/folders" % parent_id, body))["data"]["id"]
+
+    async def delete_folder(self, folder_id):
+        async with self.http.http_session.delete(self.studip_url("folders/%s" % folder_id)) as resp:
+            if resp.status not in (200, 202, 204, 404):
+                resp.raise_for_status()
+
+    async def overwrite_file(self, file, local_path) -> str:
+        """Replace a file's content by deleting the existing ref and uploading the new content under the same name
+        (Stud.IP's PATCH route can't change content, and a same-name upload would be renamed to ``name[2]``)."""
+        await self.delete_file_ref(file["id"])
+        return await self.upload_file(file["folder_id"], file["name"], local_path,
+                                      terms_of_use_id=file.get("content_terms_of_use_id"))
+
+    async def move_file(self, file, dest_folder_id, new_name) -> str:
+        """Rename/move a file by re-uploading its content under the new name/folder and deleting the original."""
+        import aiofiles
+        tmp = os.path.join(self.http.storage_dir, "move-%s.part" % file["id"])
+        async with self.http.http_session.get(self.studip_url("file-refs/%s/content" % file["id"])) as resp:
+            resp.raise_for_status()
+            async with aiofiles.open(tmp, "wb") as f:
+                async for chunk in resp.content.iter_chunked(1 << 16):
+                    await f.write(chunk)
+        try:
+            new_ref = await self.upload_file(dest_folder_id, new_name, tmp,
+                                             terms_of_use_id=file.get("content_terms_of_use_id"))
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        await self.delete_file_ref(file["id"])
+        return new_ref
 
     # downloading frontend-locked files via a personal copy  ###########################################################
 
