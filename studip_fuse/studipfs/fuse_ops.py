@@ -513,16 +513,22 @@ class FUSEView(object):
         if source is None:
             raise FuseOSError(errno.ENOENT)
         if source.is_folder:
-            raise FuseOSError(errno.EPERM)  # moving whole folders (recursively) is not supported
-        if not source.writable():  # need write access on the source folder to delete the original
+            if not source.folder_editable():  # need edit permission on the folder itself
+                raise FuseOSError(errno.EACCES)
+        elif not source.writable():  # need write access on the source folder to delete the original
             raise FuseOSError(errno.EACCES)
         dest_parent = self._resolve(os.path.dirname(new))
         dest_folder_id = self.loop_run_fn(dest_parent.resolve_writable_folder_id) if dest_parent else None
         if not dest_folder_id:
             raise FuseOSError(errno.EACCES)
         dest = self._resolve(new)
-        if dest is not None and dest.is_folder:
-            raise FuseOSError(errno.EISDIR)
+        if dest is not None:
+            if source.is_folder != dest.is_folder:
+                raise FuseOSError(errno.EISDIR if dest.is_folder else errno.ENOTDIR)
+            if dest.is_folder:  # replacing an existing dir is only allowed if it is empty
+                children = [c for c in self.loop_run_fn(dest.list_contents) if c.path != dest.path]
+                if children or self._pending_children(new):
+                    raise FuseOSError(errno.ENOTEMPTY)
         try:
             if dest is not None:  # overwrite: remove the existing target first
                 self.loop_run_fn(dest.remove)

@@ -95,6 +95,10 @@ class RealPath(object):
         """Whether this (existing) path may be modified/deleted, i.e. its containing folder grants write access."""
         return any(getattr(vp, "_can_write", bool)() for vp in self.generating_vps)
 
+    def folder_editable(self) -> bool:
+        """Whether this folder itself may be renamed/moved (Stud.IP is_editable)."""
+        return any(getattr(vp, "_can_edit_folder", bool)() for vp in self.generating_vps)
+
     async def resolve_writable_folder_id(self):
         """The id new entries should be created in here, or None if not writable (resolves the course root folder)."""
         for vp in self.generating_vps:
@@ -125,7 +129,10 @@ class RealPath(object):
         return await one(self.generating_vps).overwrite_file(local_path)
 
     async def move_to(self, dest_folder_id, new_name):
-        return await one(self.generating_vps).move_file_to(dest_folder_id, new_name)
+        vp = one(self.generating_vps)
+        if self.is_folder:
+            return await vp.move_folder_to(dest_folder_id, new_name)
+        return await vp.move_file_to(dest_folder_id, new_name)
 
     @classmethod
     def with_middleware(cls, resolve_annotation, list_contents_annotation, name="GenericMiddlewareRealPath"):

@@ -324,6 +324,18 @@ class StudIPPath(FormatTokenGeneratorVirtualPath):
             raise FuseOSError(errno.EACCES)
         return await self.session.move_file(self._file, dest_folder_id, new_name)
 
+    def _can_edit_folder(self) -> bool:
+        # renaming/moving a folder needs edit permission on the folder itself (is_editable), not just is_writable
+        return getattr(self.session, "writable", False) and self.is_folder and bool(self._folder) \
+            and bool(self._folder.get("is_editable", False))
+
+    async def move_folder_to(self, dest_parent_id, new_name):
+        if not self._can_edit_folder():
+            raise FuseOSError(errno.EACCES)
+        if self._folder["id"] == dest_parent_id:
+            raise FuseOSError(errno.EINVAL)  # can't move a folder into itself
+        return await self.session.move_folder(self._folder["id"], dest_parent_id, new_name)
+
     async def access(self, mode):
         if self._file and not (self._file.get("is_downloadable", True) and self._file.get("is_readable", True)) \
                 and not self._can_unlock():

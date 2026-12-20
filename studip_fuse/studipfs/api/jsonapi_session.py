@@ -440,6 +440,18 @@ class JsonApiStudIPSession(StudIPSession):
             if resp.status not in (200, 202, 204, 404):
                 resp.raise_for_status()
 
+    async def move_folder(self, folder_id, dest_parent_id, new_name) -> str:
+        """Rename and/or re-parent a folder in place (its id and contents are kept). Stud.IP honours a PATCH of the
+        folder's name and parent relationship, so no recursive copy is needed."""
+        body = {"data": {"type": "folders", "id": folder_id,
+                         "attributes": {"name": new_name},
+                         "relationships": {"parent": {"data": {"type": "folders", "id": dest_parent_id}}}}}
+        async with self.http.http_session.patch(
+                self.studip_url("folders/%s" % folder_id), json=body,
+                headers={"Content-Type": "application/vnd.api+json"}) as resp:
+            resp.raise_for_status()
+            return (await resp.json(content_type=None))["data"]["id"]
+
     async def overwrite_file(self, file, local_path) -> str:
         """Replace a file's content by deleting the existing ref and uploading the new content under the same name
         (Stud.IP's PATCH route can't change content, and a same-name upload would be renamed to ``name[2]``)."""

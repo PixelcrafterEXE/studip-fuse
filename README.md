@@ -49,8 +49,8 @@ By default the mount is read-only. With `--writable` (JSON:API only, off by defa
 account), you can create, modify, rename and delete files and folders wherever Stud.IP grants you write access
 (a folder's `is-writable`); read-only folders stay read-only. New files are buffered locally and uploaded when
 closed; overwrites and renames re-upload the content and delete the old copy (Stud.IP's API cannot patch file
-content in place). Moving a whole folder is not supported. A deletion here deletes the file on Stud.IP, so use it
-with care.
+content in place). Folders can be renamed and moved (kept intact, with all their contents). A deletion here deletes
+the file or folder on Stud.IP, so use it with care.
 
 Instead of storing the password in a file, `--pwcmd` can fetch it from your keyring:
 
